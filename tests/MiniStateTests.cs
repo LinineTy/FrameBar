@@ -1,0 +1,846 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using FrameBar;
+
+static class MiniStateTests
+{
+    static int failed;
+    static BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    static T Field<T>(object target, string name)
+    {
+        return (T)target.GetType().GetField(name, flags).GetValue(target);
+    }
+
+    static void SetField(object target, string name, object value)
+    {
+        target.GetType().GetField(name, flags).SetValue(target, value);
+    }
+
+    static void Call(object target, string name, params object[] args)
+    {
+        target.GetType().GetMethod(name, flags).Invoke(target, args);
+    }
+
+    static void Check(bool ok, string label)
+    {
+        Console.WriteLine((ok ? "PASS " : "FAIL ") + label);
+        if (!ok) failed++;
+    }
+
+    static List<string> CompactKinds(OverlayForm form)
+    {
+        var kinds = new List<string>();
+        IList sections = Field<IList>(form, "_compactSections");
+        foreach (object section in sections)
+            kinds.Add(section.GetType().GetField("Kind").GetValue(section).ToString());
+        return kinds;
+    }
+
+    static List<string> SectionKinds(OverlayForm form, string fieldName)
+    {
+        var kinds = new List<string>();
+        IList sections = Field<IList>(form, fieldName);
+        foreach (object section in sections)
+            kinds.Add(section.GetType().GetField("Kind").GetValue(section).ToString());
+        return kinds;
+    }
+
+    static bool WaitForNetwork(NetworkMonitor monitor, Func<NetworkSample, bool> condition, int timeoutMs)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (condition(monitor.Latest)) return true;
+            Thread.Sleep(25);
+        }
+        return condition(monitor.Latest);
+    }
+
+    static bool CanWriteTestRegistry()
+    {
+        string probe = "Software\\FrameBar.Tests.Probe." + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(probe))
+            {
+                if (key == null) return false;
+                key.SetValue("Probe", 1, RegistryValueKind.DWord);
+            }
+            return true;
+        }
+        catch { return false; }
+        finally
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(probe, false); } catch { }
+        }
+    }
+
+    static void TestLayoutAndInteraction()
+    {
+        using (var form = new OverlayForm(new Options { Demo = true }, false))
+        {
+            float s = Field<float>(form, "_s");
+            float compactW = Field<float>(form, "_compactW");
+            float fullW = Field<float>(form, "_fullW");
+            int miniW = (int)Math.Round((compactW + 32f) * s);
+            int miniH = (int)Math.Round((30f + 32f) * s);
+            int fullH = (int)Math.Round((78f + 32f) * s);
+            int fullWpx = (int)Math.Round((fullW + 32f) * s);
+
+            Check(form.Width == miniW && form.Height == miniH, "starts as a slim one-line strip when docked at top");
+            Check(form.Height < (int)Math.Round((52f + 32f) * s), "default strip is visibly shorter than the old two-line panel");
+            Check(compactW <= 480f, "default one-line strip stays compact (" + compactW + " logical px wide)");
+            Check(Field<bool>(form, "_viewportMini") && Field<bool>(form, "_autoMini"), "auto-mini defaults to enabled");
+            Check(Field<bool>(form, "_gameOnly"), "game-only focus filtering defaults to enabled");
+            Check(form.Top == Screen.PrimaryScreen.WorkingArea.Top, "mini is attached to the working-area top");
+
+            AppSettings settings = Field<AppSettings>(form, "_settings");
+            Check(settings.CompactHeight == 30 && settings.Opacity == 82, "defaults are 30 px high and 82% opaque");
+            Check(settings.ShowTime && settings.ShowNetwork, "time and upload/download speed are shown by default");
+            Check(!settings.ShowRam && !settings.ShowFrameTime, "optional RAM and frame-time fields start out of the slim row");
+
+            Call(form, "ToggleLocked");
+            Check(!Field<bool>(form, "_locked") && !Field<bool>(form, "_viewportMini"), "hotkey unlock switches to the interaction state");
+            Check(form.Width == fullWpx && form.Height == fullH, "unlock expands the complete dashboard");
+
+            Call(form, "ToggleLocked");
+            Check(Field<bool>(form, "_locked") && Field<bool>(form, "_viewportMini"), "relock at top shrinks again");
+            Check(form.Width == miniW && form.Height == miniH, "mini size restored after relock");
+
+            Call(form, "SetAutoMini", false);
+            Check(form.Width == fullWpx && !Field<bool>(form, "_viewportMini"), "disabling auto-mini expands while staying locked");
+            Call(form, "ToggleLocked");
+            Call(form, "ToggleLocked");
+            Check(form.Width == fullWpx && Field<bool>(form, "_locked"), "full size stays pinned through lock cycle when auto-mini is off");
+            Call(form, "SetAutoMini", true);
+            Check(form.Width == miniW && Field<bool>(form, "_viewportMini"), "enabling auto-mini while docked collapses immediately");
+
+            Call(form, "ToggleLocked");
+            form.Top = 240;
+            Call(form, "ToggleLocked");
+            Check(form.Width == fullWpx && !Field<bool>(form, "_viewportMini") && Field<bool>(form, "_locked"),
+                "a floating bar away from the top stays full when locked");
+
+            Call(form, "ToggleLocked");
+            form.Top = 5;
+            SetField(form, "_dragging", true);
+            SetField(form, "_dragMoved", true);
+            Call(form, "OnMouseUp", new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0));
+            Check(form.Top == Screen.PrimaryScreen.WorkingArea.Top && Field<bool>(form, "_locked") && Field<bool>(form, "_viewportMini"),
+                "dragging near the top and releasing docks and collapses automatically");
+
+            Call(form, "RememberPosition");
+            int expectedFullLeft = Screen.PrimaryScreen.WorkingArea.Left + (Screen.PrimaryScreen.WorkingArea.Width - fullWpx) / 2;
+            Check(settings.X == expectedFullLeft, "saved position stores the full-bar equivalent (" + settings.X + ")");
+            Call(form, "ToggleLocked");
+            Check(form.Left == expectedFullLeft && form.Width == fullWpx, "unlock expands around the same center");
+
+            Call(form, "SetGameOnly", false);
+            Check(!Field<bool>(form, "_gameOnly"), "game-only filtering can be disabled from the tray option");
+            Call(form, "SetGameOnly", true);
+            Check(Field<bool>(form, "_gameOnly"), "game-only filtering can be re-enabled");
+
+            List<string> fullOrder = SectionKinds(form, "_fullSections");
+            Check(fullOrder.IndexOf("Cpu") >= 0 && fullOrder.IndexOf("Cpu") < fullOrder.IndexOf("Ram") &&
+                fullOrder.IndexOf("Ram") < fullOrder.IndexOf("Gpu"),
+                "expanded dashboard reads CPU → RAM → GPU");
+            AppSettings orderSettings = Field<AppSettings>(form, "_settings");
+            orderSettings.ShowRam = true;
+            Call(form, "RecomputeLayout");
+            List<string> compactOrder = CompactKinds(form);
+            Check(compactOrder.IndexOf("Cpu") < compactOrder.IndexOf("Ram") &&
+                compactOrder.IndexOf("Ram") < compactOrder.IndexOf("Gpu"),
+                "collapsed strip reads CPU → RAM → GPU when all three fields are enabled");
+            orderSettings.ShowRam = false;
+            Call(form, "RecomputeLayout");
+
+            List<float> history = Field<List<float>>(form, "_history");
+            history.Clear();
+            history.AddRange(new float[] { 101f, 146f, 112f, 158f, 98f, 144f, 121f, 152f, 109f, 143f });
+            Call(form, "UpdateDemoAt", 0.0);
+            float scale = Field<float>(form, "_s");
+            int chartRows = 0;
+            using (var probe = new Bitmap((int)Math.Ceiling(70f * scale), (int)Math.Ceiling(46f * scale),
+                PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(probe))
+                    Call(form, "DrawCompactSparkline", g, 2f);
+                bool[] usedRows = new bool[probe.Height];
+                for (int y = 0; y < probe.Height; y++)
+                    for (int x = 0; x < probe.Width; x++)
+                        if (probe.GetPixel(x, y).A > 8) { usedRows[y] = true; break; }
+                for (int y = 0; y < usedRows.Length; y++) if (usedRows[y]) chartRows++;
+            }
+            Check(chartRows >= 5, "collapsed FPS row paints a real varying history sparkline (" + chartRows + " rows)");
+        }
+
+        MethodInfo gamePath = typeof(OverlayForm).GetMethod("LooksLikeGamePath", flags | BindingFlags.Static);
+        Check((bool)gamePath.Invoke(null, new object[] { @"D:\SteamLibrary\steamapps\common\Chill with You Lo-Fi Story\Chill With You.exe" }),
+            "Steam common install is recognized as a game");
+        Check(!(bool)gamePath.Invoke(null, new object[] { @"C:\Program Files (x86)\Microsoft Edge\Application\msedge.exe" }),
+            "browser executable is not a game");
+        Check(!(bool)gamePath.Invoke(null, new object[] { @"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe" }),
+            "Epic launcher is not a game");
+        Check((bool)gamePath.Invoke(null, new object[] { @"C:\Program Files\Epic Games\A Game\Binaries\Win64\Game-Win64-Shipping.exe" }),
+            "Epic game install is recognized");
+    }
+
+    static void TestSettingsAndOpacity()
+    {
+        DateTime sample = new DateTime(2026, 12, 24, 21, 7, 9);
+        Check(OverlayForm.FormatTime(sample, true, false) == "21:07", "24-hour time without seconds");
+        Check(OverlayForm.FormatTime(sample, true, true) == "21:07:09", "24-hour time with seconds");
+        Check(OverlayForm.FormatTime(sample, false, false) == "9:07 PM", "12-hour time without seconds");
+        Check(OverlayForm.FormatTime(sample, false, true) == "9:07:09 PM", "12-hour time with seconds");
+
+        Check(OverlayForm.FormatNetworkText(NetworkSample.Sampling()) == "测速中", "network sampling label");
+        Check(OverlayForm.FormatNetworkText(NetworkSample.NoLink()) == "无网络", "no-link network label");
+        Check(OverlayForm.FormatNetworkText(NetworkSample.Unavailable()) == "读取失败", "unavailable counters label");
+        Check(OverlayForm.FormatNetworkText(NetworkSample.Ready(1.5 * 1024 * 1024, 256 * 1024)) ==
+            "↓ 1.5 MB/s  ↑ 256 KB/s", "network text shows both download and upload speed");
+        Check(OverlayForm.FormatRate(512) == "512 B/s" && OverlayForm.FormatRate(1536) == "1.5 KB/s" &&
+            OverlayForm.FormatRate(256 * 1024) == "256 KB/s" && OverlayForm.FormatRate(2 * 1024 * 1024) == "2.0 MB/s" &&
+            OverlayForm.FormatRate(2.5 * 1024 * 1048576.0) == "2.5 GB/s" && OverlayForm.FormatRate(-1) == "0 B/s",
+            "speed formatter selects readable byte units");
+
+        using (var blur = new Bitmap(1, 1, PixelFormat.Format32bppArgb))
+        {
+            blur.SetPixel(0, 0, Color.FromArgb(255, 30, 40, 50));
+            OverlayForm.ApplyOpacity(blur, 40);
+            Check(Math.Abs(blur.GetPixel(0, 0).A - 102) <= 1, "opacity maps 40% to the expected alpha");
+            blur.SetPixel(0, 0, Color.FromArgb(255, 30, 40, 50));
+            OverlayForm.ApplyOpacity(blur, 100);
+            Check(blur.GetPixel(0, 0).A == 255, "100% opacity leaves the rendered pixel opaque");
+        }
+
+        string basePath = Path.Combine(Path.GetTempPath(), "framebar-preview-" + Guid.NewGuid().ToString("N"));
+        string compactPath = Path.Combine(Path.GetDirectoryName(basePath),
+            Path.GetFileNameWithoutExtension(basePath) + "-compact.png");
+        try
+        {
+            using (var form = new OverlayForm(new Options { Demo = true }, false))
+            {
+                float s = Field<float>(form, "_s");
+                AppSettings settings = Field<AppSettings>(form, "_settings");
+                settings.Opacity = 100;
+                Call(form, "SavePreview", basePath);
+                int alphaFull;
+                using (var image = new Bitmap(compactPath))
+                    alphaFull = image.GetPixel((int)Math.Round((16f + 20f) * s), image.Height / 2).A;
+                settings.Opacity = 50;
+                Call(form, "SavePreview", basePath);
+                int alphaHalf;
+                using (var image = new Bitmap(compactPath))
+                    alphaHalf = image.GetPixel((int)Math.Round((16f + 20f) * s), image.Height / 2).A;
+                Check(alphaFull >= 250, "fully opaque preview renders an opaque surface (" + alphaFull + ")");
+                Check(alphaHalf < alphaFull && alphaHalf >= 110 && alphaHalf <= 145,
+                    "50% opacity is applied to the actual rendered strip (" + alphaHalf + ")");
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(basePath)) File.Delete(basePath); } catch { }
+            try { if (File.Exists(compactPath)) File.Delete(compactPath); } catch { }
+        }
+
+        using (var form = new OverlayForm(new Options { Demo = true }, false))
+        {
+            float s = Field<float>(form, "_s");
+            MethodInfo apply = typeof(OverlayForm).GetMethod("ApplySettings", flags);
+            float oldCompactW = Field<float>(form, "_compactW");
+
+            AppSettings next = Field<AppSettings>(form, "_settings").Clone();
+            next.CompactHeight = 24;
+            next.Opacity = 47;
+            next.ShowRam = true;
+            next.ShowTime = false;
+            next.ShowNetwork = false;
+            next.ShowFrameTime = true;
+            next.ShowLow = false;
+            next.ShowCpu = false;
+            next.ShowGpu = false;
+            apply.Invoke(form, new object[] { next, false, null });
+
+            AppSettings saved = Field<AppSettings>(form, "_settings");
+            Check(saved.CompactHeight == 24 && saved.Opacity == 47, "ApplySettings applies height and opacity");
+            Check(form.Height == (int)Math.Round((24f + 32f) * s), "changing compact height resizes the live overlay");
+            Check(Field<bool>(form, "_viewportMini"), "overlay remains collapsed after applying appearance changes");
+            Check(Field<float>(form, "_compactW") < oldCompactW, "hiding fields plus showing RAM/frame time still narrows the row");
+            List<string> kinds = CompactKinds(form);
+            Check(kinds.Count == 3 && kinds.Contains("Fps") && kinds.Contains("FrameTime") && kinds.Contains("Ram"),
+                "compact row contains exactly the selected fields (" + string.Join(",", kinds) + ")");
+            AppSettings again = saved.Clone();
+            again.CompactHeight = 44;
+            again.ShowTime = true;
+            again.ShowNetwork = true;
+            apply.Invoke(form, new object[] { again, false, null });
+            Check(form.Height == (int)Math.Round((44f + 32f) * s), "configured 44 px height is applied");
+        }
+    }
+
+    static void TestSettingsPersistenceAndForm()
+    {
+        bool registryAvailable = CanWriteTestRegistry();
+        string keyName = "Software\\FrameBar.Tests." + Guid.NewGuid().ToString("N");
+        if (!registryAvailable)
+        {
+            Console.WriteLine("SKIP registry persistence checks: HKCU is read-only in this sandboxed runner");
+        }
+        else
+        {
+            try
+            {
+                var original = new AppSettings(keyName);
+                Check(original.CompactHeight == 30 && original.Opacity == 82 && original.NetIntervalMs == 1000,
+                    "new settings start at v1.4 defaults");
+                Check(original.Theme == ThemeCatalog.DefaultId && original.Theme == "graphite",
+                    "new settings default to the original graphite theme");
+                original.AutoMini = false;
+                original.GameOnly = false;
+                original.TipShown = true;
+                original.Opacity = 37;
+                original.CompactHeight = 33;
+                original.ShowFps = false;
+                original.ShowFrameTime = true;
+                original.ShowLow = false;
+                original.ShowCpu = false;
+                original.ShowGpu = false;
+                original.ShowRam = true;
+                original.ShowTime = false;
+                original.ShowNetwork = false;
+                original.ShowSeconds = true;
+                original.Use24Hour = false;
+                original.NetIntervalMs = 2700;
+                original.Theme = "aurora";
+                original.X = 120;
+                original.Y = 45;
+                original.Save();
+
+                AppSettings loaded = AppSettings.Load(keyName);
+                Check(!loaded.AutoMini && !loaded.GameOnly && !loaded.ShowFps && loaded.ShowFrameTime &&
+                    !loaded.ShowLow && !loaded.ShowCpu && !loaded.ShowGpu && loaded.ShowRam &&
+                    !loaded.ShowTime && !loaded.ShowNetwork && loaded.ShowSeconds,
+                    "all display and behaviour flags round-trip through the registry");
+                Check(loaded.Opacity == 37 && loaded.CompactHeight == 33, "opacity and compact height persist");
+                Check(loaded.Use24Hour == false && loaded.NetIntervalMs == 2700,
+                    "time format and network sampling interval persist");
+                Check(loaded.Theme == "aurora", "the selected interface theme round-trips through the registry");
+                Check(loaded.X == 120 && loaded.Y == 45 && loaded.HasPosition, "window position persists");
+
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyName, true))
+                {
+                    key.SetValue("Opacity", 1, RegistryValueKind.DWord);
+                    key.SetValue("CompactHeight", 500, RegistryValueKind.DWord);
+                    key.SetValue("NetIntervalMs", 5, RegistryValueKind.DWord);
+                    key.SetValue("Theme", "not-a-real-theme", RegistryValueKind.String);
+                }
+                AppSettings clamped = AppSettings.Load(keyName);
+                Check(clamped.Opacity == AppSettings.MinOpacity && clamped.CompactHeight == AppSettings.MaxCompactHeight,
+                    "loaded opacity and height are clamped to supported ranges");
+                Check(clamped.NetIntervalMs == AppSettings.MinNetIntervalMs, "loaded network sampling interval is clamped");
+                Check(clamped.Theme == "graphite", "an unknown stored theme falls back safely to graphite");
+            }
+            finally
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(keyName, false); } catch { }
+            }
+        }
+
+        using (var dialog = new SettingsForm(new AppSettings(), 1f, true, true))
+        {
+            Field<TrackBar>(dialog, "_opacity").Value = 47;
+            Field<NumericUpDown>(dialog, "_height").Value = 28;
+            Field<CheckBox>(dialog, "_showNetwork").Checked = false;
+            Field<CheckBox>(dialog, "_showRam").Checked = true;
+            Field<CheckBox>(dialog, "_showSeconds").Checked = true;
+            Field<CheckBox>(dialog, "_use24Hour").Checked = false;
+            Field<CheckBox>(dialog, "_autoMini").Checked = false;
+            Field<CheckBox>(dialog, "_gameOnly").Checked = false;
+            Field<NumericUpDown>(dialog, "_intervalSeconds").Value = 3;
+            Field<ComboBox>(dialog, "_theme").SelectedIndex = ThemeCatalog.IndexOf("sakura");
+            Field<CheckBox>(dialog, "_startup").Checked = true;
+            Call(dialog, "SaveAndClose");
+
+            AppSettings result = dialog.Result;
+            Check(result.Opacity == 47 && result.CompactHeight == 28, "settings dialog returns the edited appearance values");
+            Check(result.ShowRam && !result.ShowNetwork && result.ShowSeconds && !result.Use24Hour,
+                "settings dialog returns the edited display options");
+            Check(result.NetIntervalMs == 3000, "settings dialog returns the edited speed sampling interval");
+            Check(result.Theme == "sakura", "settings dialog returns the chosen theme");
+            ThemePreviewControl preview = Field<ThemePreviewControl>(dialog, "_themePreview");
+            Check(Field<ThemeDefinition>(preview, "_theme").Id == "sakura" &&
+                Field<Label>(dialog, "_themeDescription").Text == ThemeCatalog.Get("sakura").Blurb,
+                "choosing a theme updates the description and live preview together");
+            Check(dialog.StartupAtLogon, "settings dialog exposes the requested startup toggle");
+        }
+    }
+
+    static double ChannelLuminance(int channel)
+    {
+        double c = channel / 255.0;
+        return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+    }
+
+    static double RelativeLuminance(Color color)
+    {
+        return 0.2126 * ChannelLuminance(color.R) + 0.7152 * ChannelLuminance(color.G) +
+            0.0722 * ChannelLuminance(color.B);
+    }
+
+    static double Contrast(Color a, Color b)
+    {
+        double la = RelativeLuminance(a);
+        double lb = RelativeLuminance(b);
+        return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+    }
+
+    static void TestThemes()
+    {
+        ThemeDefinition[] themes = ThemeCatalog.All;
+        Check(themes.Length == 9, "theme catalog offers nine distinct looks including both glass finishes");
+        Check(ThemeCatalog.IsKnown("liquidglass") && ThemeCatalog.IsKnown("frostedglass") &&
+            ThemeCatalog.Get("liquidglass").Name == "液态玻璃" && ThemeCatalog.Get("frostedglass").Name == "磨砂玻璃",
+            "liquid glass and frosted glass are first-class stable theme choices");
+        int backdropThemes = 0;
+        foreach (ThemeDefinition theme in themes) if (theme.RequiresBackdrop) backdropThemes++;
+        Check(backdropThemes == 2 && themes[themes.Length - 2].RequiresBackdrop &&
+            themes[themes.Length - 1].RequiresBackdrop,
+            "only the two new glass themes ask for live backdrop processing");
+        Check(ThemeCatalog.Get("does-not-exist").Id == ThemeCatalog.DefaultId &&
+            ThemeCatalog.NormalizeId("AURORA", "invalid") == "aurora" &&
+            ThemeCatalog.NormalizeId("invalid", "sakura") == "sakura",
+            "theme lookup is case-insensitive and unknown values fall back safely");
+
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>();
+        var finishes = new HashSet<int>();
+        bool metadataComplete = true;
+        bool signaturesUnique = true;
+        var surfaceSignatures = new HashSet<int>();
+        foreach (ThemeDefinition theme in themes)
+        {
+            ids.Add(theme.Id);
+            names.Add(theme.Name);
+            finishes.Add((int)theme.Finish);
+            metadataComplete &= !string.IsNullOrEmpty(theme.Id) && !string.IsNullOrEmpty(theme.Name) &&
+                !string.IsNullOrEmpty(theme.Blurb);
+            signaturesUnique &= theme.CompactCornerFactor >= 0.08f && theme.CompactCornerFactor <= 0.50f &&
+                theme.FullCornerRadius >= 8f && theme.GlowAlpha > 0 && theme.ShadowAlpha > 0 &&
+                theme.BackgroundTop.A == 255 && theme.BackgroundBottom.A == 255;
+            surfaceSignatures.Add(theme.BackgroundTop.ToArgb() ^ theme.BackgroundBottom.ToArgb());
+
+            Color top = theme.BackgroundTop;
+            Color bottom = theme.BackgroundBottom;
+            bool readable =
+                Contrast(theme.Ink, top) >= 7.0 && Contrast(theme.Ink, bottom) >= 7.0 &&
+                Contrast(theme.Dim, top) >= 4.5 && Contrast(theme.Dim, bottom) >= 4.5 &&
+                Contrast(theme.Accent, top) >= 4.5 && Contrast(theme.Accent, bottom) >= 4.5 &&
+                Contrast(theme.AccentBright, top) >= 4.5 && Contrast(theme.AccentBright, bottom) >= 4.5 &&
+                Contrast(theme.Good, top) >= 4.5 && Contrast(theme.Good, bottom) >= 4.5 &&
+                Contrast(theme.Warn, top) >= 4.5 && Contrast(theme.Warn, bottom) >= 4.5 &&
+                Contrast(theme.Bad, top) >= 4.5 && Contrast(theme.Bad, bottom) >= 4.5;
+            Check(readable, "theme " + theme.Id + " keeps primary, signal and status inks readable over both gradient stops");
+        }
+        Check(metadataComplete, "every theme has an id, display name and short description");
+        Check(ids.Count == themes.Length && names.Count == themes.Length,
+            "theme ids and names are unique");
+        Check(finishes.Count == themes.Length,
+            "each theme has a distinctive surface finish, not only a new accent colour");
+        Check(signaturesUnique, "theme corner radii and glow strengths stay within designed bounds");
+        Check(surfaceSignatures.Count == themes.Length, "each theme has a distinct two-stop surface gradient");
+
+        string folder = Path.Combine(Path.GetTempPath(), "framebar-theme-render-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var surfaceSamples = new Dictionary<string, string>();
+        try
+        {
+            foreach (ThemeDefinition theme in themes)
+            {
+                using (var form = new OverlayForm(new Options { Demo = true, Theme = theme.Id }, false))
+                {
+                    AppSettings settings = Field<AppSettings>(form, "_settings");
+                    Check(settings.Theme == theme.Id, "--theme override selects " + theme.Id + " for preview rendering");
+                    settings.Opacity = 100;
+                    string basePath = Path.Combine(folder, theme.Id + ".png");
+                    Call(form, "SavePreview", basePath);
+                    string compactPath = Path.Combine(folder, theme.Id + "-compact.png");
+                    Check(File.Exists(basePath) && File.Exists(compactPath) && new FileInfo(basePath).Length > 10000,
+                        "theme " + theme.Id + " renders both the full dashboard and compact strip");
+                    using (var bitmap = new Bitmap(compactPath))
+                    {
+                        float scale = Field<float>(form, "_s");
+                        float compactWidth = Field<float>(form, "_compactW");
+                        int px = (int)Math.Round((16f + compactWidth - 5f) * scale);
+                        int py = (int)Math.Round((16f + 15f) * scale);
+                        Color pixel = bitmap.GetPixel(Math.Min(bitmap.Width - 1, px), Math.Min(bitmap.Height - 1, py));
+                        double average = (pixel.R + pixel.G + pixel.B) / 3.0;
+                        bool tonalMatch = theme.IsLight ? average > 165.0 : average < 125.0;
+                        Check(pixel.A == 255 && tonalMatch,
+                            "theme " + theme.Id + " paints its own " + (theme.IsLight ? "light" : "dark") +
+                            " surface (" + pixel.R + "," + pixel.G + "," + pixel.B + ")");
+                        surfaceSamples[theme.Id] = pixel.R.ToString("X2") + pixel.G.ToString("X2") + pixel.B.ToString("X2");
+                    }
+                }
+            }
+            Check(new HashSet<string>(surfaceSamples.Values).Count == themes.Length,
+                "all nine rendered outputs are visibly different at the pixel level");
+        }
+        finally
+        {
+            try { Directory.Delete(folder, true); } catch { }
+        }
+
+        using (var form = new OverlayForm(new Options { Demo = true }, false))
+        {
+            AppSettings settings = Field<AppSettings>(form, "_settings");
+            ToolStripMenuItem themeMenu = Field<ToolStripMenuItem>(form, "_themeItem");
+            Check(themeMenu != null && themeMenu.DropDownItems.Count == themes.Length,
+                "tray menu exposes one theme choice for every catalog entry");
+            bool tagsMatch = true;
+            ToolStripMenuItem auroraItem = null;
+            ToolStripMenuItem graphiteItem = null;
+            for (int i = 0; i < themeMenu.DropDownItems.Count; i++)
+            {
+                var item = themeMenu.DropDownItems[i] as ToolStripMenuItem;
+                if (item == null || !ThemeCatalog.IsKnown(Convert.ToString(item.Tag))) tagsMatch = false;
+                if (item != null && Convert.ToString(item.Tag) == "aurora") auroraItem = item;
+                if (item != null && Convert.ToString(item.Tag) == "graphite") graphiteItem = item;
+            }
+            Check(tagsMatch && auroraItem != null && graphiteItem != null,
+                "tray theme entries carry their stable catalog ids");
+            Check(graphiteItem.Checked && !auroraItem.Checked, "tray theme menu marks the current palette");
+            auroraItem.PerformClick();
+            Check(settings.Theme == "aurora" && auroraItem.Checked && !graphiteItem.Checked,
+                "clicking a tray theme switches immediately and moves the check mark");
+            Call(form, "SetTheme", "not-a-theme");
+            Check(settings.Theme == "aurora", "an unknown in-memory theme request cannot corrupt the current selection");
+        }
+        TestGlassOptics();
+    }
+
+    static double AverageLumaGradient(Bitmap bitmap, int inset)
+    {
+        double sum = 0;
+        int n = 0;
+        for (int y = inset; y < bitmap.Height - inset; y++)
+        {
+            for (int x = inset; x < bitmap.Width - inset - 1; x++)
+            {
+                Color a = bitmap.GetPixel(x, y);
+                Color b = bitmap.GetPixel(x + 1, y);
+                double la = 0.2126 * a.R + 0.7152 * a.G + 0.0722 * a.B;
+                double lb = 0.2126 * b.R + 0.7152 * b.G + 0.0722 * b.B;
+                sum += Math.Abs(lb - la);
+                n++;
+            }
+        }
+        return n > 0 ? sum / n : 0;
+    }
+
+    static void TestGlassOptics()
+    {
+        ThemeDefinition liquid = ThemeCatalog.Get("liquidglass");
+        ThemeDefinition frosted = ThemeCatalog.Get("frostedglass");
+        Check(liquid.Finish != frosted.Finish && !liquid.IsLight && frosted.IsLight &&
+            liquid.RequiresBackdrop && frosted.RequiresBackdrop,
+            "liquid is a transparent dark lens and frosted is a milky light diffusion");
+
+        const int w = 160, h = 48, pad = 24, block = 5;
+        using (var pattern = new Bitmap(w + pad * 2, h + pad * 2, PixelFormat.Format32bppArgb))
+        {
+            for (int y = 0; y < pattern.Height; y++)
+                for (int x = 0; x < pattern.Width; x++)
+                {
+                    bool light = ((x / block) + (y / block)) % 2 == 0;
+                    pattern.SetPixel(x, y, light ? Color.FromArgb(255, 250, 245, 235) : Color.FromArgb(255, 12, 18, 32));
+                }
+            using (var frostedOut = GlassRenderer.Render(pattern, pad, 14f, frosted, 1f))
+            using (var liquidOut = GlassRenderer.Render(pattern, pad, 16f, liquid, 1f))
+            {
+                Check(frostedOut != null && liquidOut != null &&
+                    frostedOut.Width == w && frostedOut.Height == h &&
+                    liquidOut.Width == w && liquidOut.Height == h,
+                    "both glass pipelines emit a surface-sized opaque background layer");
+                int frostedAlpha = frostedOut.GetPixel(w / 2, h / 2).A;
+                int liquidAlpha = liquidOut.GetPixel(w / 2, h / 2).A;
+                Check(frostedAlpha == 255 && liquidAlpha == 255,
+                    "glass optics are baked opaque before the user opacity slider is applied");
+                double rawGradient = AverageLumaGradient(pattern, pad + 6);
+                double frostedGradient = AverageLumaGradient(frostedOut, 6);
+                double liquidGradient = AverageLumaGradient(liquidOut, 6);
+                Check(rawGradient > 20 && frostedGradient < rawGradient * 0.16 &&
+                    liquidGradient > frostedGradient * 1.25,
+                    "frosted strongly diffuses high-frequency contrast while liquid remains crisp (" +
+                    rawGradient.ToString("0.0") + " -> frosted " + frostedGradient.ToString("0.00") +
+                    ", liquid " + liquidGradient.ToString("0.00") + ")");
+            }
+        }
+
+        // The liquid rim refracts: a vertical edge inside the lens ring must
+        // produce channel separation for an opaque neutral source, while the
+        // same source in the flat centre stays neutral.
+        using (var neutral = new Bitmap(96 + 40, 44 + 40, PixelFormat.Format32bppArgb))
+        {
+            for (int y = 0; y < neutral.Height; y++)
+                for (int x = 0; x < neutral.Width; x++)
+                    neutral.SetPixel(x, y, Color.FromArgb(255, 205, 214, 224));
+            using (var lens = GlassRenderer.Render(neutral, 20, 18f, liquid, 1f))
+            {
+                Color rim = lens.GetPixel(18, 22); // near top-left curved shoulder
+                int spread = Math.Max(rim.R, Math.Max(rim.G, rim.B)) - Math.Min(rim.R, Math.Min(rim.G, rim.B));
+                Check(spread > 0 && lens.GetPixel(48, 22).A == 255,
+                    "liquid rim applies chromatic refraction while the lens stays opaque (" + spread + ")");
+            }
+        }
+    }
+
+    static void TestStartupRegistration()
+    {
+        if (!CanWriteTestRegistry())
+        {
+            Console.WriteLine("SKIP startup registry checks: HKCU is read-only in this sandboxed runner");
+            return;
+        }
+        string parent = "Software\\FrameBar.Tests." + Guid.NewGuid().ToString("N");
+        string keyPath = parent + "\\Run";
+        try
+        {
+            const string exe = @"C:\Program Files\FrameBar\FrameBar.exe";
+            const string other = @"D:\Tools\FrameBar.exe";
+            var reg = new StartupRegistration(keyPath, "FrameBarTest");
+            Check(!reg.IsEnabled(exe) && !reg.HasEntry, "test startup entry starts absent");
+            Check(StartupRegistration.BuildCommand(exe) == "\"" + exe + "\" --autostart",
+                "startup command quotes the exe path and requests silent autostart");
+            string error = reg.Set(true, exe);
+            Check(error == "" && reg.IsEnabled(exe) && reg.HasEntry, "startup entry can be enabled for the current user");
+            Check(!reg.IsEnabled(other), "startup entry is tied to the current executable path");
+            error = reg.Set(false, exe);
+            Check(error == "" && !reg.IsEnabled(exe) && !reg.HasEntry, "startup entry can be removed again");
+        }
+        finally
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(parent, false); } catch { }
+        }
+    }
+
+    static void TestNetworkMonitor()
+    {
+        int calls = 0;
+        Func<NetworkCounters> reader = delegate
+        {
+            int n = Interlocked.Increment(ref calls);
+            if (n == 1) return new NetworkCounters(true, 1000000, 2000000);
+            if (n == 2) return new NetworkCounters(true, 1000000 + 2 * 1024 * 1024, 2000000 + 512 * 1024);
+            return new NetworkCounters(true, 100, 50); // adapter reset
+        };
+        using (var monitor = new NetworkMonitor(100, reader))
+        {
+            Check(WaitForNetwork(monitor, delegate(NetworkSample s)
+            {
+                return s.State == NetworkState.Ready && s.DownloadBytesPerSecond > 0 && s.UploadBytesPerSecond > 0;
+            }, 3000), "byte-counter deltas produce live download and upload rates");
+            NetworkSample rate = monitor.Latest;
+            Check(rate.UploadBytesPerSecond > 0 && Math.Abs(rate.DownloadBytesPerSecond / rate.UploadBytesPerSecond - 4.0) < 0.01,
+                "download and upload rates preserve their respective counter deltas");
+            Check(WaitForNetwork(monitor, delegate(NetworkSample s)
+            {
+                return calls >= 3 && s.State == NetworkState.Ready &&
+                    s.DownloadBytesPerSecond == 0 && s.UploadBytesPerSecond == 0;
+            }, 3000), "counter reset never produces a negative or wrapped speed");
+        }
+
+        using (var offline = new NetworkMonitor(100, delegate { return new NetworkCounters(false, 10, 20); }))
+        {
+            Check(WaitForNetwork(offline, delegate(NetworkSample s) { return s.State == NetworkState.NoLink; }, 2000),
+                "monitor reports no network when no active adapter has a link");
+        }
+
+        using (var broken = new NetworkMonitor(100, delegate { throw new InvalidOperationException("counter failure"); }))
+        {
+            Check(WaitForNetwork(broken, delegate(NetworkSample s) { return s.State == NetworkState.Unavailable; }, 2000),
+                "counter failures surface as unavailable instead of fake zero traffic");
+        }
+
+        NetworkCounters real = NetworkMonitor.ReadSystemCounters();
+        Check(real != null && real.ReceivedBytes >= 0 && real.SentBytes >= 0,
+            "real Windows adapter byte counters can be read without elevation");
+    }
+
+    static void TestGpuAggregation()
+    {
+        var previous = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var current = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        previous["gpu0-3d"] = 1000;
+        previous["gpu0-video"] = 1000;
+        previous["gpu0-copy"] = 1000;
+        current["gpu0-3d"] = 1000 + 6000000;    // 60% of one second in 100 ns ticks
+        current["gpu0-video"] = 1000 + 5000000; // 50%
+        current["gpu0-copy"] = 1000 + 2000000;  // 20%
+        float busiest = SystemSampler.ComputeGpuUtilization(previous, current, 1.0);
+        Check(Math.Abs(busiest - 60f) < 0.01f, "GPU usage is the busiest engine (60%), not a 130% sum clamped to 100% (" + busiest + ")");
+
+        previous["gpu0-3d"] = 10000000;
+        current["gpu0-3d"] = 500; // adapter reset / counter rollback
+        current["gpu0-video"] = 1000 + 1000000;
+        current.Remove("gpu0-copy");
+        busiest = SystemSampler.ComputeGpuUtilization(previous, current, 1.0);
+        Check(Math.Abs(busiest - 10f) < 0.01f, "GPU counter reset is ignored instead of wrapping or clamping");
+        current["gpu0-video"] = 1000 + 25000000;
+        Check(SystemSampler.ComputeGpuUtilization(previous, current, 1.0) == 100f,
+            "GPU utilization is capped at 100% for an overloaded engine");
+
+        string pidA = SystemSampler.EngineKey("pid_9340_luid_0x00000000_0x0000f846_phys_0_eng_0_engtype_3d");
+        string pidB = SystemSampler.EngineKey("pid_2164_luid_0x00000000_0x0000f846_phys_0_eng_0_engtype_3D");
+        string video = SystemSampler.EngineKey("pid_9340_luid_0x00000000_0x0000f846_phys_0_eng_13_engtype_video codec 0");
+        Check(pidA != null && pidA == pidB && pidA != video,
+            "GPU samples from different processes share one engine key while different engines stay separate");
+    }
+
+    static void TestFpsSmoothing()
+    {
+        using (var smooth = new OverlayForm(new Options { Demo = true }, false))
+        {
+            MethodInfo updateFps = typeof(OverlayForm).GetMethod("UpdateRealFps", flags);
+            FrameStat held = new FrameStat();
+            held.Valid = true;
+            held.Fps = 144f;
+            held.Low1 = 118f;
+            held.FrameMs = 6.94f;
+
+            SetField(smooth, "_targetPid", 4242);
+            SetField(smooth, "_statPid", 4242);
+            SetField(smooth, "_lastStat", held);
+            SetField(smooth, "_invalidTicks", 0);
+            for (int i = 0; i < 4; i++) updateFps.Invoke(smooth, null);
+            Check(Field<FrameStat>(smooth, "_lastStat").Valid, "a momentary missed-frame window does not flash the FPS to a dash");
+            updateFps.Invoke(smooth, null);
+            Check(!Field<FrameStat>(smooth, "_lastStat").Valid, "stale FPS is cleared after its grace period");
+
+            SetField(smooth, "_targetPid", 5151);
+            SetField(smooth, "_statPid", 4242);
+            SetField(smooth, "_lastStat", held);
+            SetField(smooth, "_invalidTicks", 0);
+            for (int i = 0; i < 8; i++) updateFps.Invoke(smooth, null);
+            Check(Field<FrameStat>(smooth, "_lastStat").Valid, "the previous reading is held while a new game starts presenting");
+            updateFps.Invoke(smooth, null);
+            Check(!Field<FrameStat>(smooth, "_lastStat").Valid, "a target that never presents falls back to the waiting state");
+        }
+    }
+
+    static void TestHideRestoreAndTrayExitFlow()
+    {
+        Exception uiError = null;
+        bool lockedClickThrough = false;
+        bool unlockedInteractive = false;
+        bool hiddenByHotkey = false;
+        bool aliveWhileHidden = false;
+        bool trayShowsRestore = false;
+        bool visibleAfterMenu = false;
+        bool trayShowsHide = false;
+        bool completed = false;
+        var thread = new Thread(new ThreadStart(delegate
+        {
+            try
+            {
+                using (var form = new OverlayForm(new Options { Demo = true }, false))
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-2000, -2000);
+                    System.Windows.Forms.Timer timer = null;
+                    form.Shown += delegate
+                    {
+                        timer = new System.Windows.Forms.Timer();
+                        timer.Interval = 180;
+                        int phase = 0;
+                        timer.Tick += delegate
+                        {
+                            try
+                            {
+                                if (phase == 1)
+                                {
+                                    phase = 2;
+                                    // Reaching a second tick proves hiding did not
+                                    // end the UI message loop or the process.
+                                    aliveWhileHidden = !form.Visible && !Field<bool>(form, "_exiting");
+                                    trayShowsRestore = Field<ToolStripMenuItem>(form, "_visibilityItem").Text == "显示悬浮窗";
+                                    // Use the real tray-menu item to restore visibility.
+                                    Field<ToolStripMenuItem>(form, "_visibilityItem").PerformClick();
+                                    visibleAfterMenu = form.Visible && !Field<bool>(form, "_hidden");
+                                    trayShowsHide = Field<ToolStripMenuItem>(form, "_visibilityItem").Text == "隐藏悬浮窗";
+                                    // Trigger the actual right-click tray Quit item.
+                                    Field<ToolStripMenuItem>(form, "_exitItem").PerformClick();
+                                    return;
+                                }
+                                phase = 1;
+                                long lockedStyle = Native.GetWindowLongPtr(form.Handle, Native.GWL_EXSTYLE).ToInt64();
+                                lockedClickThrough = (lockedStyle & Native.WS_EX_TRANSPARENT) != 0;
+                                // A quick lock/unlock cycle verifies normal mouse interaction returns.
+                                Call(form, "ToggleLocked");
+                                long unlockedStyle = Native.GetWindowLongPtr(form.Handle, Native.GWL_EXSTYLE).ToInt64();
+                                unlockedInteractive = (unlockedStyle & Native.WS_EX_TRANSPARENT) == 0;
+                                Call(form, "ToggleLocked");
+
+                                IntPtr hideHotkey = new IntPtr(0x4643);
+                                Native.SendMessage(form.Handle, Native.WM_HOTKEY, hideHotkey, IntPtr.Zero);
+                                hiddenByHotkey = !form.Visible && Field<bool>(form, "_hidden");
+                            }
+                            catch (Exception ex)
+                            {
+                                uiError = ex;
+                                timer.Stop();
+                                try { form.Close(); } catch { }
+                            }
+                        };
+                        timer.Start();
+                    };
+                    Application.Run(form);
+                    if (timer != null) timer.Dispose();
+                    completed = true;
+                }
+            }
+            catch (Exception ex) { uiError = ex; }
+        }));
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
+        bool ended = thread.Join(6000);
+        Check(uiError == null, "visibility hotkey/menu flow raises no UI error (" + (uiError == null ? "ok" : uiError.Message) + ")");
+        Check(lockedClickThrough, "locked strip is fully click-through with no button stealing clicks");
+        Check(unlockedInteractive, "unlocking clears click-through for dragging and tray interaction");
+        Check(hiddenByHotkey, "display hotkey hides the overlay without exiting the application");
+        Check(aliveWhileHidden && trayShowsRestore,
+            "hidden overlay keeps its message loop alive and its tray menu offers Show");
+        Check(visibleAfterMenu && trayShowsHide,
+            "the tray Show item restores the overlay and resets the tray label");
+        Check(ended && completed, "the tray Quit command ends the message loop and exits cleanly");
+    }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        string only = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+        if (only.Length == 0 || only == "layout") TestLayoutAndInteraction();
+        if (only.Length == 0 || only == "opacity") TestSettingsAndOpacity();
+        if (only.Length == 0 || only == "themes") TestThemes();
+        if (only.Length == 0 || only == "registry") TestSettingsPersistenceAndForm();
+        if (only.Length == 0 || only == "startup") TestStartupRegistration();
+        if (only.Length == 0 || only == "network") TestNetworkMonitor();
+        if (only.Length == 0 || only == "gpu") TestGpuAggregation();
+        if (only.Length == 0 || only == "fps") TestFpsSmoothing();
+        if (only.Length == 0 || only == "exit") TestHideRestoreAndTrayExitFlow();
+
+        Console.WriteLine(failed == 0 ? "ALL MINI STATE TESTS PASSED" : failed + " MINI STATE TEST(S) FAILED");
+        Environment.ExitCode = failed;
+    }
+}

@@ -1,0 +1,6 @@
+# Build workspace, diagnostics and temporary preview parts
+/obj/
+/dist/*.log
+*.user
+*.suo
+.vs/

@@ -1,0 +1,239 @@
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.Threading;
+
+namespace FrameBar
+{
+    /// <summary>
+    /// Owns the bundled PresentMon console helper. PresentMon observes ETW
+    /// present events and emits one CSV row for each presented frame.
+    /// </summary>
+    internal sealed class PresentMonCapture : IDisposable
+    {
+        private readonly object _gate = new object();
+        private Process _process;
+        private int _generation;
+        private int _pid;
+        private bool _running;
+        private bool _hasHeader;
+        private int _pidIndex = 1;
+        private int _msIndex = 9;
+        private int _droppedIndex = 6;
+        private string _error = "";
+
+        public Action<int, float> FrameArrived;
+
+        public bool Running
+        {
+            get { lock (_gate) return _running; }
+        }
+
+        public string Error
+        {
+            get { lock (_gate) return _error; }
+        }
+
+        public bool Start(string helperPath, int pid)
+        {
+            Stop();
+            if (string.IsNullOrEmpty(helperPath) || !System.IO.File.Exists(helperPath))
+            {
+                SetError("找不到 FPS 采集组件。");
+                return false;
+            }
+            if (pid <= 0)
+            {
+                SetError("没有可监测的进程。");
+                return false;
+            }
+
+            int generation;
+            lock (_gate)
+            {
+                generation = ++_generation;
+                _pid = pid;
+                _error = "";
+                _hasHeader = false;
+                _pidIndex = 1;
+                _msIndex = 9;
+                _droppedIndex = 6;
+            }
+
+            string args = "--process_id " + pid.ToString(CultureInfo.InvariantCulture) +
+                " --session_name FrameBar --stop_existing_session" +
+                " --output_stdout --no_console_stats --v1_metrics" +
+                " --no_track_gpu --no_track_input --exclude_dropped" +
+                " --terminate_on_proc_exit";
+
+            var psi = new ProcessStartInfo(helperPath, args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8
+            };
+
+            var process = new Process();
+            process.StartInfo = psi;
+            process.EnableRaisingEvents = true;
+            process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+            {
+                if (e.Data != null) OnLine(generation, e.Data);
+            };
+            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+            {
+                if (e.Data != null) OnErrorLine(generation, e.Data);
+            };
+            process.Exited += delegate
+            {
+                lock (_gate)
+                {
+                    if (generation != _generation) return;
+                    _running = false;
+                    if (_error.Length == 0)
+                        _error = "FPS 采集进程已退出。";
+                }
+            };
+
+            try
+            {
+                process.Start();
+                lock (_gate)
+                {
+                    if (generation != _generation)
+                    {
+                        try { process.Kill(); } catch { }
+                        process.Dispose();
+                        return false;
+                    }
+                    _process = process;
+                    _running = true;
+                }
+                try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SetError("无法启动 FPS 采集：" + ex.Message);
+                try { process.Dispose(); } catch { }
+                return false;
+            }
+        }
+
+        private void SetError(string message)
+        {
+            lock (_gate) { _error = message ?? ""; }
+        }
+
+        private void OnErrorLine(int generation, string line)
+        {
+            string trimmed = line.Trim();
+            if (trimmed.Length == 0) return;
+            string lower = trimmed.ToLowerInvariant();
+            if (lower.StartsWith("warning:")) return;
+            if (lower.Contains("error") || lower.Contains("failed") || lower.Contains("denied"))
+            {
+                if (trimmed.StartsWith("error:", StringComparison.OrdinalIgnoreCase))
+                    trimmed = trimmed.Substring(6).Trim();
+                if (trimmed.Length > 260) trimmed = trimmed.Substring(0, 260);
+                lock (_gate)
+                {
+                    if (generation == _generation) _error = trimmed;
+                }
+            }
+        }
+
+        private void OnLine(int generation, string line)
+        {
+            int pidColumn;
+            int msIndex;
+            int droppedIndex;
+            int targetPid;
+            lock (_gate)
+            {
+                if (generation != _generation || !_running) return;
+                if (line.Length > 0 && line[0] == '\uFEFF') line = line.Substring(1);
+                if (!_hasHeader)
+                {
+                    if (!line.StartsWith("Application,", StringComparison.Ordinal)) return;
+                    string[] header = line.Split(',');
+                    int foundPid = -1, foundMs = -1, foundDropped = -1;
+                    for (int i = 0; i < header.Length; i++)
+                    {
+                        string name = header[i].Trim().Trim('"');
+                        if (string.Equals(name, "ProcessID", StringComparison.OrdinalIgnoreCase)) foundPid = i;
+                        else if (string.Equals(name, "msBetweenPresents", StringComparison.OrdinalIgnoreCase)) foundMs = i;
+                        else if (string.Equals(name, "Dropped", StringComparison.OrdinalIgnoreCase)) foundDropped = i;
+                    }
+                    if (foundPid < 0 || foundMs < 0) return;
+                    _pidIndex = foundPid;
+                    _msIndex = foundMs;
+                    _droppedIndex = foundDropped;
+                    _hasHeader = true;
+                    return;
+                }
+                if (line.Length == 0) return;
+                pidColumn = _pidIndex;
+                msIndex = _msIndex;
+                droppedIndex = _droppedIndex;
+                targetPid = _pid;
+            }
+
+            string[] fields = line.Split(',');
+            if (fields.Length <= msIndex || fields.Length <= pidColumn) return;
+            // v1 CSV output pads narrow columns with trailing spaces.  In
+            // PresentMon 2.6.1 the Dropped cell is formatted as "0   ", so an
+            // exact comparison with "0" would silently reject every frame.
+            if (droppedIndex >= 0 && droppedIndex < fields.Length &&
+                !string.Equals(fields[droppedIndex].Trim(), "0", StringComparison.Ordinal)) return;
+            int rowPid;
+            if (!int.TryParse(fields[pidColumn], NumberStyles.Integer, CultureInfo.InvariantCulture, out rowPid))
+                return;
+            if (rowPid != targetPid) return;
+            float frameMs;
+            if (!float.TryParse(fields[msIndex], NumberStyles.Float, CultureInfo.InvariantCulture, out frameMs))
+                return;
+            if (frameMs <= 0f || frameMs > 5000f) return;
+            Action<int, float> handler = FrameArrived;
+            if (handler != null) handler(rowPid, frameMs);
+        }
+
+        public void Stop()
+        {
+            Process p;
+            lock (_gate)
+            {
+                _generation++;
+                _running = false;
+                _pid = 0;
+                _error = "";
+                p = _process;
+                _process = null;
+            }
+            if (p != null)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        p.Kill();
+                        p.WaitForExit(900);
+                    }
+                }
+                catch { }
+                try { p.Dispose(); } catch { }
+            }
+        }
+
+        public void Dispose()
+        {
+            Stop();
+        }
+    }
+}
