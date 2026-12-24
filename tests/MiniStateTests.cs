@@ -109,6 +109,7 @@ static class MiniStateTests
             Check(settings.CompactHeight == 30 && settings.Opacity == 82, "defaults are 30 px high and 82% opaque");
             Check(settings.ShowTime && settings.ShowNetwork, "time and upload/download speed are shown by default");
             Check(!settings.ShowRam && !settings.ShowFrameTime, "optional RAM and frame-time fields start out of the slim row");
+            Check(settings.ShowFpsSparkline, "the compact FPS sparkline is on by default");
 
             Call(form, "ToggleLocked");
             Check(!Field<bool>(form, "_locked") && !Field<bool>(form, "_viewportMini"), "hotkey unlock switches to the interaction state");
@@ -183,6 +184,27 @@ static class MiniStateTests
                 for (int y = 0; y < usedRows.Length; y++) if (usedRows[y]) chartRows++;
             }
             Check(chartRows >= 5, "collapsed FPS row paints a real varying history sparkline (" + chartRows + " rows)");
+
+            float sparklineWidth = Field<float>(form, "_compactW");
+            settings.ShowFpsSparkline = false;
+            Call(form, "RecomputeLayout");
+            float plainWidth = Field<float>(form, "_compactW");
+            Check(plainWidth <= sparklineWidth - 45f,
+                "turning the sparkline off removes its footprint from the FPS cell (" +
+                sparklineWidth + " -> " + plainWidth + " logical px)");
+            IList compactCells = Field<IList>(form, "_compactSections");
+            object fpsCell = null;
+            foreach (object cell in compactCells)
+                if (cell.GetType().GetField("Kind").GetValue(cell).ToString() == "Fps") { fpsCell = cell; break; }
+            int inkWithoutChart = CompactFpsInkRight(form, fpsCell);
+            settings.ShowFpsSparkline = true;
+            Call(form, "RecomputeLayout");
+            Check(Math.Abs(Field<float>(form, "_compactW") - sparklineWidth) < 0.01f,
+                "turning the sparkline back on restores the original compact width");
+            int inkWithChart = CompactFpsInkRight(form, fpsCell);
+            Check(fpsCell != null && inkWithChart - inkWithoutChart >= (int)Math.Round(30f * scale),
+                "the switch also removes the painted chart pixels, not only the reserved width (" +
+                inkWithoutChart + " -> " + inkWithChart + " px)");
         }
 
         MethodInfo gamePath = typeof(OverlayForm).GetMethod("LooksLikeGamePath", flags | BindingFlags.Static);
@@ -194,6 +216,24 @@ static class MiniStateTests
             "Epic launcher is not a game");
         Check((bool)gamePath.Invoke(null, new object[] { @"C:\Program Files\Epic Games\A Game\Binaries\Win64\Game-Win64-Shipping.exe" }),
             "Epic game install is recognized");
+    }
+
+    static int CompactFpsInkRight(OverlayForm form, object section)
+    {
+        float scale = Field<float>(form, "_s");
+        using (var probe = new Bitmap((int)Math.Ceiling(240f * scale), (int)Math.Ceiling(60f * scale),
+            PixelFormat.Format32bppArgb))
+        {
+            using (Graphics g = Graphics.FromImage(probe))
+            {
+                g.Clear(Color.Transparent);
+                Call(form, "DrawCompactFps", g, section);
+            }
+            for (int x = probe.Width - 1; x >= 0; x--)
+                for (int y = 0; y < probe.Height; y++)
+                    if (probe.GetPixel(x, y).A > 4) return x;
+        }
+        return 0;
     }
 
     static void TestSettingsAndOpacity()
@@ -358,6 +398,13 @@ static class MiniStateTests
             CheckBox gpu = Field<CheckBox>(dialog, "_showGpu");
             Check(cpu.Top == ram.Top && ram.Top == gpu.Top && cpu.Left < ram.Left && ram.Left < gpu.Left,
                 "settings display order reads left-to-right CPU, RAM, GPU");
+            CheckBox fpsToggle = Field<CheckBox>(dialog, "_showFps");
+            CheckBox sparkToggle = Field<CheckBox>(dialog, "_showFpsSparkline");
+            Check(sparkToggle.Enabled, "the sparkline switch is available while FPS is shown");
+            fpsToggle.Checked = false;
+            Check(!sparkToggle.Enabled, "hiding FPS disables the now-irrelevant sparkline switch");
+            fpsToggle.Checked = true;
+            Check(sparkToggle.Enabled, "showing FPS enables the sparkline switch again");
 
             Call(dialog, "ShowPage", 0, false);
             var down = new KeyEventArgs(Keys.Down);
@@ -365,6 +412,14 @@ static class MiniStateTests
             Check(down.Handled && Field<int>(dialog, "_activePageIndex") == 1 &&
                 ((QuietNavButton)nav[1]).IsSelected,
                 "arrow keys move to the next rail page when the navigation has focus");
+
+            dialog.Size = new Size(880, 620);
+            Call(dialog, "ShowPage", 2, false);
+            Panel displayPage = (Panel)pages[2];
+            Check(displayPage.ClientSize.Height >= displayPage.AutoScrollMinSize.Height &&
+                displayPage.AutoScrollMinSize.Height > 0,
+                "the display page including the sparkline switch fits at the minimum window height (" +
+                displayPage.AutoScrollMinSize.Height + " <= " + displayPage.ClientSize.Height + ")");
         }
     }
 
@@ -391,6 +446,7 @@ static class MiniStateTests
                 original.Opacity = 37;
                 original.CompactHeight = 33;
                 original.ShowFps = false;
+                original.ShowFpsSparkline = false;
                 original.ShowFrameTime = true;
                 original.ShowLow = false;
                 original.ShowCpu = false;
@@ -408,6 +464,7 @@ static class MiniStateTests
 
                 AppSettings loaded = AppSettings.Load(keyName);
                 Check(!loaded.AutoMini && !loaded.GameOnly && !loaded.ShowFps && loaded.ShowFrameTime &&
+                    !loaded.ShowFpsSparkline &&
                     !loaded.ShowLow && !loaded.ShowCpu && !loaded.ShowGpu && loaded.ShowRam &&
                     !loaded.ShowTime && !loaded.ShowNetwork && loaded.ShowSeconds,
                     "all display and behaviour flags round-trip through the registry");
@@ -442,6 +499,7 @@ static class MiniStateTests
             Field<NumericUpDown>(dialog, "_height").Value = 28;
             Field<CheckBox>(dialog, "_showNetwork").Checked = false;
             Field<CheckBox>(dialog, "_showRam").Checked = true;
+            Field<CheckBox>(dialog, "_showFpsSparkline").Checked = false;
             Field<CheckBox>(dialog, "_showSeconds").Checked = true;
             Field<CheckBox>(dialog, "_use24Hour").Checked = false;
             Field<CheckBox>(dialog, "_autoMini").Checked = false;
@@ -455,6 +513,7 @@ static class MiniStateTests
             Check(result.Opacity == 47 && result.CompactHeight == 28, "settings dialog returns the edited appearance values");
             Check(result.ShowRam && !result.ShowNetwork && result.ShowSeconds && !result.Use24Hour,
                 "settings dialog returns the edited display options");
+            Check(!result.ShowFpsSparkline, "settings dialog returns the compact sparkline switch");
             Check(result.NetIntervalMs == 3000, "settings dialog returns the edited speed sampling interval");
             Check(result.Theme == "sakura", "settings dialog returns the chosen theme");
             ThemePreviewControl preview = Field<ThemePreviewControl>(dialog, "_themePreview");

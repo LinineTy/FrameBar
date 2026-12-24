@@ -303,8 +303,11 @@ namespace FrameBar
             switch (kind)
             {
                 case RowKind.Fps:
-                    return MeasureLogical(g, "FPS", _fCompactLabel) + 3.4f +
-                        CompactFpsValueWidth(g) + (CompactFpsChartGap + CompactFpsChartWidth) * CompactScale;
+                    float fpsWidth = MeasureLogical(g, "FPS", _fCompactLabel) + 3.4f +
+                        CompactFpsValueWidth(g);
+                    if (_settings.ShowFpsSparkline)
+                        fpsWidth += (CompactFpsChartGap + CompactFpsChartWidth) * CompactScale;
+                    return fpsWidth;
                 case RowKind.FrameTime:
                     return Math.Max(MeasureLogical(g, "99.9", _fCompactValue), MeasureLogical(g, "—", _fCompactValue)) +
                         2.6f + MeasureLogical(g, "ms", _fCompactUnit);
@@ -1016,7 +1019,11 @@ namespace FrameBar
             bool startupEnabled = registration != null && registration.IsEnabled(Application.ExecutablePath);
             using (var dialog = new SettingsForm(_settings, _s, startupEnabled, !_demo))
             {
-                DialogResult result = Visible ? dialog.ShowDialog(this) : dialog.ShowDialog();
+                // Do not own the dialog to the topmost overlay: Windows puts
+                // owned windows in the owner's topmost band, which would make
+                // a settings window that is meant to be ordinary stay above
+                // every other application.
+                DialogResult result = dialog.ShowDialog();
                 if (result != DialogResult.OK) return;
                 AppSettings next = dialog.Result;
                 bool startupAtLogon = dialog.StartupAtLogon;
@@ -1286,7 +1293,7 @@ namespace FrameBar
         private void ShowAbout()
         {
             string msg =
-                "FrameBar 1.6.1\n" +
+                "FrameBar 1.6.2\n" +
                 "单文件、不安装、无遥测的性能悬浮条。\n\n" +
                 "FPS、1% Low 与帧耗时来自 Intel PresentMon 2.6.1（MIT License）。\n" +
                 "CPU、GPU、内存来自 Windows 性能计数器。\n\n" +
@@ -2436,6 +2443,7 @@ namespace FrameBar
                 DrawInkCentered(g, value, _fCompactFps, numberBrush,
                     valueX * _s, CompactHeight * 0.5f * _s);
             float k = CompactScale;
+            if (!_settings.ShowFpsSparkline) return;
             float chartX = valueX + CompactFpsValueWidth(g) + CompactFpsChartGap * k;
             DrawCompactSparkline(g, chartX);
         }

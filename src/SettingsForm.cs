@@ -31,9 +31,10 @@ namespace FrameBar
         private static readonly Color SidebarNumber = Color.FromArgb(198, 151, 102);
 
         private const int PageCount = 5;
-        private const string VersionLabel = "v1.6.1";
+        private const string VersionLabel = "v1.6.2";
         private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
+        private const int WM_NCACTIVATE = 0x0086;
         private const int WM_NCLBUTTONDOWN = 0x00A1;
         private const int HTCAPTION = 2;
         private const int HTLEFT = 10;
@@ -125,6 +126,7 @@ namespace FrameBar
         private Panel _displayRule;
         private CheckBox[] _displayChecks;
         private CheckBox _showFps;
+        private CheckBox _showFpsSparkline;
         private CheckBox _showFrameTime;
         private CheckBox _showLow;
         private CheckBox _showCpu;
@@ -191,7 +193,7 @@ namespace FrameBar
 
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             int minW = Math.Min(Px(880), work.Width);
-            int minH = Math.Min(Px(590), work.Height);
+            int minH = Math.Min(Px(620), work.Height);
             MinimumSize = new Size(minW, minH);
             int startW = Math.Max(minW, Math.Min(Px(940), work.Width));
             int startH = Math.Max(minH, Math.Min(Px(700), work.Height));
@@ -509,6 +511,13 @@ namespace FrameBar
                 _showFps, _showFrameTime, _showLow, _showCpu,
                 _showRam, _showGpu, _showTime, _showNetwork
             };
+            _showFpsSparkline = MakeCheck(page, "收起时在 FPS 数字旁显示折线小图", 2, 0,
+                _working.ShowFpsSparkline);
+            _showFpsSparkline.Enabled = _showFps.Checked;
+            _showFps.CheckedChanged += delegate
+            {
+                _showFpsSparkline.Enabled = _showFps.Checked;
+            };
 
             _timeHeading = MakeBodyLabel(page, "时间", _sectionFont, Ink);
             _use24Hour = MakeCheck(page, "24 小时制", 2, 0, _working.Use24Hour);
@@ -741,7 +750,9 @@ namespace FrameBar
                     _pad + (i % columns) * columnW, Px(170) + (i / columns) * Px(36));
             }
             int rows = (_displayChecks.Length + columns - 1) / columns;
-            int hintY = Px(170) + rows * Px(36) + Px(2);
+            int sparklineY = Px(170) + rows * Px(36) + Px(2);
+            _showFpsSparkline.Location = new Point(_pad, sparklineY);
+            int hintY = sparklineY + Px(32);
             _displayHint.Location = new Point(_pad, hintY);
             _displayHint.Size = new Size(usableW, Px(22));
             int ruleY = hintY + Px(30);
@@ -756,7 +767,7 @@ namespace FrameBar
             int timeHintY = checksY + Px(38);
             _timeHint.Location = new Point(_pad, timeHintY);
             _timeHint.Size = new Size(usableW, Px(22));
-            displayPage.AutoScrollMinSize = new Size(0, timeHintY + Px(46));
+            displayPage.AutoScrollMinSize = new Size(0, _timeHint.Bottom + Px(18));
 
             // 04 — Network.
             PagePanel networkPage = _pages[3];
@@ -1026,6 +1037,15 @@ namespace FrameBar
                 m.Result = IntPtr.Zero;
                 return;
             }
+            if (m.Msg == WM_NCACTIVATE)
+            {
+                // There is no non-client caption to repaint. Letting the
+                // default window procedure handle deactivation redraws the
+                // native title bar on top of the custom chrome when focus
+                // moves to another application.
+                m.Result = new IntPtr(1);
+                return;
+            }
             base.WndProc(ref m);
             if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal)
             {
@@ -1208,6 +1228,7 @@ namespace FrameBar
             next.AutoMini = _autoMini.Checked;
             next.GameOnly = _gameOnly.Checked;
             next.ShowFps = _showFps.Checked;
+            next.ShowFpsSparkline = _showFpsSparkline.Checked;
             next.ShowFrameTime = _showFrameTime.Checked;
             next.ShowLow = _showLow.Checked;
             next.ShowCpu = _showCpu.Checked;

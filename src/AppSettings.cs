@@ -23,6 +23,7 @@ namespace FrameBar
         public int Opacity = DefaultOpacity;
         public int CompactHeight = DefaultCompactHeight;
         public bool ShowFps = true;
+        public bool ShowFpsSparkline = true;
         public bool ShowFrameTime;
         public bool ShowLow = true;
         public bool ShowCpu = true;
@@ -94,6 +95,7 @@ namespace FrameBar
                     s.CompactHeight = Clamp(Convert.ToInt32(key.GetValue("CompactHeight", DefaultCompactHeight)),
                         MinCompactHeight, MaxCompactHeight);
                     s.ShowFps = ReadFlag(key, "ShowFps", true);
+                    s.ShowFpsSparkline = ReadFlag(key, "ShowFpsSparkline", true);
                     s.ShowFrameTime = ReadFlag(key, "ShowFrameTime", false);
                     s.ShowLow = ReadFlag(key, "ShowLow", true);
                     s.ShowCpu = ReadFlag(key, "ShowCpu", true);
@@ -133,6 +135,7 @@ namespace FrameBar
                     key.SetValue("Opacity", Opacity, RegistryValueKind.DWord);
                     key.SetValue("CompactHeight", CompactHeight, RegistryValueKind.DWord);
                     key.SetValue("ShowFps", ShowFps ? 1 : 0, RegistryValueKind.DWord);
+                    key.SetValue("ShowFpsSparkline", ShowFpsSparkline ? 1 : 0, RegistryValueKind.DWord);
                     key.SetValue("ShowFrameTime", ShowFrameTime ? 1 : 0, RegistryValueKind.DWord);
                     key.SetValue("ShowLow", ShowLow ? 1 : 0, RegistryValueKind.DWord);
                     key.SetValue("ShowCpu", ShowCpu ? 1 : 0, RegistryValueKind.DWord);

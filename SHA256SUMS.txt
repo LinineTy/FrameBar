@@ -1,1 +1,1 @@
-455b3df44c05c790e240840845a2abbfc395dffa5040c3bba9ececb6b8d76f03  dist/FrameBar.exe
+cbdbfff3c5cc916ad8753d810d82a28e260054a3f7a5e4ab04e4998eef694d9a  dist/FrameBar.exe
