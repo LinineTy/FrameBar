@@ -289,6 +289,85 @@ static class MiniStateTests
         }
     }
 
+    static void TestSettingsWindowChrome()
+    {
+        using (var dialog = new SettingsForm(new AppSettings(), 1f, true, true))
+        {
+            Check(dialog.FormBorderStyle == FormBorderStyle.None &&
+                dialog.ShowInTaskbar && dialog.MinimizeBox && dialog.MaximizeBox && !dialog.TopMost,
+                "settings is a taskbar window with caption actions, not a fixed tool dialog");
+            Check(dialog.Text == "FrameBar 设置" && dialog.MinimumSize.Width > 0 && dialog.MinimumSize.Height > 0,
+                "settings keeps a native window name and a real minimum size");
+
+            IntPtr handle = dialog.Handle;
+            long style = Native.GetWindowLongPtr(handle, Native.GWL_STYLE).ToInt64();
+            long exStyle = Native.GetWindowLongPtr(handle, Native.GWL_EXSTYLE).ToInt64();
+            Check((style & 0x00080000L) != 0 && (style & 0x00040000L) != 0 &&
+                (style & 0x00020000L) != 0 && (style & 0x00010000L) != 0 &&
+                (exStyle & 0x00040000L) != 0,
+                "settings window keeps system menu, thick frame, min/max boxes and taskbar style (" +
+                "0x" + style.ToString("X") + " / 0x" + exStyle.ToString("X") + ")");
+
+            Control[] pages = Field<Control[]>(dialog, "_pages");
+            Control[] nav = Field<Control[]>(dialog, "_navButtons");
+            Check(pages.Length == 5 && nav.Length == 5, "settings rail exposes five real pages");
+            Check(Field<int>(dialog, "_activePageIndex") == 0 && ((QuietNavButton)nav[0]).IsSelected &&
+                !((QuietNavButton)nav[1]).IsSelected,
+                "the first rail entry is selected on open");
+            Check(nav[0].TabStop && nav[0].AccessibleRole == AccessibleRole.PageTab &&
+                nav[0].AccessibleName == "主题",
+                "rail entries are keyboard-focusable page controls with accessible names");
+
+            Call(dialog, "ShowPage", 2, false);
+            Check(Field<int>(dialog, "_activePageIndex") == 2 && ((QuietNavButton)nav[2]).IsSelected &&
+                !((QuietNavButton)nav[0]).IsSelected,
+                "choosing a rail entry switches the active page");
+
+            WindowCaptionButton close = Field<WindowCaptionButton>(dialog, "_closeButton");
+            WindowCaptionButton maximize = Field<WindowCaptionButton>(dialog, "_maximizeButton");
+            WindowCaptionButton minimize = Field<WindowCaptionButton>(dialog, "_minimizeButton");
+            Check(close.AccessibleName == "关闭" && maximize.AccessibleName == "最大化" &&
+                minimize.AccessibleName == "最小化" && !close.TabStop && !maximize.TabStop && !minimize.TabStop,
+                "minimize, maximize and close are real named controls");
+            int w = dialog.ClientSize.Width;
+            int h = dialog.ClientSize.Height;
+            Check(close.Parent == dialog && close.Right == w - 10 && close.Top == (48 - close.Height) / 2 &&
+                maximize.Right == close.Left - 2 && minimize.Right == maximize.Left - 2,
+                "caption controls sit inside the integrated title bar with a resize grip outside them");
+
+            Button ok = Field<QuietButton>(dialog, "_okButton");
+            Button cancel = Field<QuietButton>(dialog, "_cancelButton");
+            Check(w - cancel.Right == 24 && h - cancel.Bottom == 24 && ok.Top == cancel.Top &&
+                cancel.Left - ok.Right == 10 && ok.Width == cancel.Width && ok.Height == cancel.Height,
+                "footer buttons share one baseline, one size and equal right/bottom margins");
+
+            dialog.Size = new Size(1100, 800);
+            Check(dialog.ClientSize.Width == 1100 && dialog.ClientSize.Height == 800 &&
+                dialog.ClientSize.Width - cancel.Right == 24 && dialog.ClientSize.Height - cancel.Bottom == 24 &&
+                ok.Top == cancel.Top,
+                "resizing keeps the action row pinned to the bottom-right corner (" +
+                dialog.ClientSize.Width + "x" + dialog.ClientSize.Height + ")");
+
+            int expectedPreviewWidth = dialog.ClientSize.Width - 224 - 6 - 72;
+            ThemePreviewControl preview = Field<ThemePreviewControl>(dialog, "_themePreview");
+            Check(preview.Width == expectedPreviewWidth,
+                "the theme preview stretches with the resized page (" + preview.Width + " px)");
+
+            CheckBox cpu = Field<CheckBox>(dialog, "_showCpu");
+            CheckBox ram = Field<CheckBox>(dialog, "_showRam");
+            CheckBox gpu = Field<CheckBox>(dialog, "_showGpu");
+            Check(cpu.Top == ram.Top && ram.Top == gpu.Top && cpu.Left < ram.Left && ram.Left < gpu.Left,
+                "settings display order reads left-to-right CPU, RAM, GPU");
+
+            Call(dialog, "ShowPage", 0, false);
+            var down = new KeyEventArgs(Keys.Down);
+            Call(nav[0], "OnKeyDown", down);
+            Check(down.Handled && Field<int>(dialog, "_activePageIndex") == 1 &&
+                ((QuietNavButton)nav[1]).IsSelected,
+                "arrow keys move to the next rail page when the navigation has focus");
+        }
+    }
+
     static void TestSettingsPersistenceAndForm()
     {
         bool registryAvailable = CanWriteTestRegistry();
@@ -833,6 +912,7 @@ static class MiniStateTests
         if (only.Length == 0 || only == "layout") TestLayoutAndInteraction();
         if (only.Length == 0 || only == "opacity") TestSettingsAndOpacity();
         if (only.Length == 0 || only == "themes") TestThemes();
+        if (only.Length == 0 || only == "window") TestSettingsWindowChrome();
         if (only.Length == 0 || only == "registry") TestSettingsPersistenceAndForm();
         if (only.Length == 0 || only == "startup") TestStartupRegistration();
         if (only.Length == 0 || only == "network") TestNetworkMonitor();

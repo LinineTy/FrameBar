@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Reflection;
 using System.Windows.Forms;
 
 namespace FrameBar
@@ -16,9 +17,11 @@ namespace FrameBar
         {
             if (args.Length == 0)
             {
-                Console.Error.WriteLine("usage: make_settings_preview <out.png>");
+                Console.Error.WriteLine("usage: make_settings_preview <out.png> [page 1-5]");
                 return 2;
             }
+            int page = 1;
+            if (args.Length > 1) int.TryParse(args[1], out page);
             try
             {
                 Application.EnableVisualStyles();
@@ -34,6 +37,12 @@ namespace FrameBar
                     dialog.Location = new Point(-20000, -20000);
                     dialog.ShowInTaskbar = false;
                     dialog.Show();
+                    if (page >= 2 && page <= 5)
+                    {
+                        MethodInfo show = typeof(SettingsForm).GetMethod("ShowPage",
+                            BindingFlags.Instance | BindingFlags.NonPublic);
+                        show.Invoke(dialog, new object[] { page - 1, false });
+                    }
                     Application.DoEvents();
                     using (var bitmap = new Bitmap(dialog.Width, dialog.Height, PixelFormat.Format32bppArgb))
                     {

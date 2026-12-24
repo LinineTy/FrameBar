@@ -207,6 +207,265 @@ namespace FrameBar
     }
 
     /// <summary>
+    /// A real navigation item for the settings rail. It owns its selected
+    /// state and behaves like a normal focusable control (Enter/Space chooses,
+    /// Tab reaches it, a visible focus cue is drawn for keyboard use).
+    /// </summary>
+    internal sealed class QuietNavButton : Control
+    {
+        public string NumberText = "";
+        public string Caption = "";
+        public bool IsSelected;
+        public Font NumberFont = SystemFonts.DefaultFont;
+        public Color RailColor = Color.FromArgb(31, 35, 32);
+        public Color SelectedColor = Color.FromArgb(45, 51, 46);
+        public Color HoverColor = Color.FromArgb(39, 44, 40);
+        public Color PressedColor = Color.FromArgb(52, 58, 51);
+        public Color NumberColor = Color.FromArgb(198, 151, 102);
+        public Color TextColor = Color.FromArgb(210, 211, 199);
+        public Color SelectedTextColor = Color.FromArgb(246, 241, 229);
+        private bool _hover;
+        private bool _pressed;
+
+        public QuietNavButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable, true);
+            TabStop = true;
+            Cursor = Cursors.Hand;
+            AccessibleRole = AccessibleRole.PageTab;
+            BackColor = RailColor;
+        }
+
+        public void SetSelected(bool selected)
+        {
+            if (IsSelected == selected) return;
+            IsSelected = selected;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(RailColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            Color background = _pressed ? PressedColor : IsSelected ? SelectedColor : _hover ? HoverColor : RailColor;
+            RectangleF body = new RectangleF(0.5f, 0.5f, Math.Max(0f, Width - 1f), Math.Max(0f, Height - 1f));
+            float radius = Math.Min(7f, Height * 0.18f);
+            using (GraphicsPath path = Rounded(body, radius))
+            using (var fill = new SolidBrush(background))
+                g.FillPath(fill, path);
+
+            if (IsSelected)
+            {
+                float barW = Math.Max(2f, 3f);
+                float barH = Math.Min(Height - 14f, 20f);
+                RectangleF mark = new RectangleF(0.5f, (Height - barH) / 2f, barW, barH);
+                using (GraphicsPath path = Rounded(mark, barW / 2f))
+                using (var fill = new SolidBrush(NumberColor))
+                    g.FillPath(fill, path);
+            }
+
+            int numberX = 16;
+            int captionX = 47;
+            Color numberColor = IsSelected ? NumberColor : Color.FromArgb(161, 161, 145);
+            Color captionColor = IsSelected ? SelectedTextColor : _hover ? Color.FromArgb(238, 234, 221) : TextColor;
+            TextRenderer.DrawText(g, NumberText, NumberFont,
+                new Rectangle(numberX, 0, 26, Height), numberColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g, Caption, Font,
+                new Rectangle(captionX, 0, Math.Max(1, Width - captionX - 8), Height), captionColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+
+            if (Focused && ShowFocusCues)
+            {
+                ControlPaint.DrawFocusRectangle(g, new Rectangle(5, 3, Math.Max(1, Width - 10), Math.Max(1, Height - 7)),
+                    SelectedTextColor, IsSelected ? SelectedColor : background);
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                try { Focus(); } catch { }
+                _pressed = true;
+                Invalidate();
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                _pressed = false;
+                Invalidate();
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { _pressed = false; Invalidate(); base.OnLostFocus(e); }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Left || keyData == Keys.Right) return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
+            {
+                _pressed = true;
+                Invalidate();
+                OnClick(EventArgs.Empty);
+                _pressed = false;
+                Invalidate();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
+            base.OnKeyDown(e);
+        }
+
+        private static GraphicsPath Rounded(RectangleF r, float radius)
+        {
+            var path = new GraphicsPath();
+            float d = Math.Min(radius * 2f, Math.Min(r.Width, r.Height));
+            if (d <= 0.1f) { path.AddRectangle(r); return path; }
+            path.AddArc(r.X, r.Y, d, d, 180f, 90f);
+            path.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    internal enum CaptionGlyph { Minimize, Maximize, Restore, Close }
+
+    /// <summary>
+    /// The three window actions, drawn with the same quiet palette as the
+    /// sheet. They are real child controls, so hit testing and hover state are
+    /// independent from the draggable title bar behind them.
+    /// </summary>
+    internal sealed class WindowCaptionButton : Control
+    {
+        public CaptionGlyph Glyph;
+        public float UiScale = 1f;
+        public Color IdleColor = Color.FromArgb(244, 241, 234);
+        public Color HoverColor = Color.FromArgb(232, 226, 214);
+        public Color GlyphColor = Color.FromArgb(32, 35, 31);
+        public Color CloseColor = Color.FromArgb(196, 43, 28);
+        public Color CloseGlyphColor = Color.FromArgb(255, 255, 255);
+        private bool _hover;
+        private bool _pressed;
+
+        public WindowCaptionButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            TabStop = false;
+            Cursor = Cursors.Default;
+            AccessibleRole = AccessibleRole.PushButton;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(IdleColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            bool close = Glyph == CaptionGlyph.Close;
+            Color background = IdleColor;
+            Color glyphColor = GlyphColor;
+            if (_hover || _pressed)
+            {
+                background = close ? CloseColor : HoverColor;
+                glyphColor = close ? CloseGlyphColor : GlyphColor;
+            }
+            if (_pressed)
+            {
+                background = close ? Color.FromArgb(170, 33, 22) : Color.FromArgb(218, 212, 199);
+            }
+
+            RectangleF body = new RectangleF(0.5f, 0.5f, Math.Max(0f, Width - 1f), Math.Max(0f, Height - 1f));
+            using (GraphicsPath path = Rounded(body, 5f * UiScale))
+            using (var fill = new SolidBrush(background))
+                g.FillPath(fill, path);
+
+            float s = UiScale;
+            float cx = Width / 2f;
+            float cy = Height / 2f;
+            using (var pen = new Pen(glyphColor, Math.Max(1f, 1.25f * s)))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                if (Glyph == CaptionGlyph.Minimize)
+                {
+                    g.DrawLine(pen, cx - 5f * s, cy, cx + 5f * s, cy);
+                }
+                else if (Glyph == CaptionGlyph.Maximize)
+                {
+                    float x = cx - 4.5f * s, y = cy - 4.5f * s, size = 9f * s;
+                    g.DrawRectangle(pen, x, y, size, size);
+                }
+                else if (Glyph == CaptionGlyph.Restore)
+                {
+                    float backX = cx - 3f * s, backY = cy - 5.5f * s, frontX = cx - 5.5f * s, frontY = cy - 3f * s;
+                    float width = 8.5f * s, height = 8.5f * s;
+                    g.DrawRectangle(pen, backX, backY, width, height);
+                    using (var cover = new SolidBrush(background))
+                        g.FillRectangle(cover, frontX, frontY, width, height);
+                    g.DrawRectangle(pen, frontX, frontY, width, height);
+                }
+                else
+                {
+                    g.DrawLine(pen, cx - 4.5f * s, cy - 4.5f * s, cx + 4.5f * s, cy + 4.5f * s);
+                    g.DrawLine(pen, cx + 4.5f * s, cy - 4.5f * s, cx - 4.5f * s, cy + 4.5f * s);
+                }
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) { _pressed = false; Invalidate(); }
+            base.OnMouseUp(e);
+        }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+        private static GraphicsPath Rounded(RectangleF r, float radius)
+        {
+            var path = new GraphicsPath();
+            float d = Math.Min(radius * 2f, Math.Min(r.Width, r.Height));
+            if (d <= 0.1f) { path.AddRectangle(r); return path; }
+            path.AddArc(r.X, r.Y, d, d, 180f, 90f);
+            path.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    /// <summary>
     /// A flat, warm neutral dialog button. The radius stays small on purpose:
     /// it should feel like a desktop utility, not a pill-shaped web button.
     /// </summary>
