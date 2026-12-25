@@ -20,7 +20,7 @@
 
 ## 下载与运行
 
-到 [Releases](https://github.com/LinineTy/FrameBar/releases/latest) 下载 `FrameBar.exe`，双击运行。发布页另附 `SHA256SUMS.txt` 用于校验文件。
+到 [Releases](https://github.com/LinineTy/FrameBar/releases/latest) 下载 `FrameBar.exe`，双击运行。发布页另附 `SHA256SUMS.txt` 用于校验文件。若首次运行时出现 Windows SmartScreen 的未知发布者提示，按下文「故障排查」处理。
 
 - 系统：Windows 10 / 11 x64，需要 .NET Framework 4.8（系统通常已自带）。
 - 权限：首次启动会请求管理员权限以启用 FPS 采集。拒绝 UAC 后仍可使用 CPU、内存、GPU、时间与网速，之后可在托盘菜单重新提权。
@@ -80,13 +80,20 @@
 | 网络速度 | 刷新间隔 1–10 秒，默认 1 秒 |
 | 开机自启动 | 登录 Windows 后自动启动 |
 
-折叠态至少保留一个显示项。帧耗时、内存默认关闭但可在单行打开；展开的完整面板始终包含全部指标，顺序为 CPU → 内存 → GPU。点「确定」应用并保存，点「取消」不修改。窗口打开、关闭和切换页面有短暂过渡；Windows 关闭了动画效果时会直接显示。
+折叠态至少保留一个显示项。帧耗时、内存默认关闭但可在单行打开；展开的完整面板始终包含全部指标，顺序为 CPU → 内存 → GPU。点「确定」应用并保存，点「取消」不修改。窗口打开时从略大的尺寸缩小落位，关闭时略微缩小并淡出；切换页面为整页短滑入。Windows 关闭了动画效果时会直接显示。主题选择框与展开的列表也都是与界面一致的自绘控件。
+
+![FrameBar 自绘主题选择器](preview-settings-themes.png)
 
 ![FrameBar 设置窗口](preview-settings.png)
 
 **开机自启动**写入当前用户的 `HKCU\...\Run\FrameBar`，以普通权限静默运行，不弹 UAC。开机后能直接看到 CPU、内存、GPU、时间与网速；需要 FPS 时从托盘右键「帮助与诊断」点「以管理员身份重启（启用 FPS）」。移动 exe 后，请在新位置重新开关一次自启动。
 
 ## 故障排查
+
+**首次运行提示「Windows 已保护你的电脑」「发布者未知」，或 SmartScreen 暂时无法访问**
+这是因为从浏览器下载的文件带有 Internet 来源标记，而 FrameBar 的发布文件目前没有受信任的代码签名。先到 Release 核对 `SHA256SUMS.txt`（在文件所在目录执行 `Get-FileHash .\FrameBar.exe -Algorithm SHA256`），确认一致后点「更多信息」→「仍要运行」；若显示「运行 / 不运行」，点「运行」。
+
+只想为当前文件解除提示：右键 `FrameBar.exe` →「属性」→「常规」→ 勾选「解除锁定」→「应用」；或在 PowerShell 执行 `Unblock-File -LiteralPath .\FrameBar.exe`（先切到文件所在目录），再重新打开。不要关闭整个 Microsoft Defender SmartScreen。要消除所有下载用户的该提示，需要受信任的代码签名证书和持续的下载信誉；程序本身不能也不应该绕过 SmartScreen。
 
 **FPS 一直是 `—`，或托盘显示「需要管理员权限」**
 确认 FrameBar 以管理员身份运行。开机自启动不会自动提权；可在托盘右键「帮助与诊断」点「以管理员身份重启（启用 FPS）」。也请确认游戏已在前台，并尝试「无边框窗口 / 全屏窗口化」。其它读数正常而 FPS 单独缺失，通常是权限或采集环节的问题。

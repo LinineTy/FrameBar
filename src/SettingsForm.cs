@@ -32,7 +32,7 @@ namespace FrameBar
         private static readonly Color SidebarNumber = Color.FromArgb(198, 151, 102);
 
         private const int PageCount = 5;
-        private const string VersionLabel = "v1.6.6";
+        private const string VersionLabel = "v1.6.7";
         private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
         private const int WM_NCACTIVATE = 0x0086;
@@ -80,11 +80,14 @@ namespace FrameBar
         private Timer _windowAnimationTimer;
         private Timer _pageAnimationTimer;
         private PageTransitionLayer _pageTransition;
+        private WindowMotionLayer _windowMotionLayer;
         private int _windowAnimationStart;
         private int _windowAnimationDuration;
-        private int _windowAnimationOffset;
         private float _windowAnimationFromOpacity;
         private Rectangle _windowAnimationBase;
+        private Rectangle _windowAnimationStartBounds;
+        private Rectangle _windowAnimationEndBounds;
+        private bool _windowAnimationZoom;
         private bool _windowAnimationOpening;
         private bool _windowAnimationClosing;
         private bool _allowClose;
@@ -116,7 +119,7 @@ namespace FrameBar
         private readonly Font _wordmarkFont;
         private readonly Font _buttonFont;
 
-        private ComboBox _theme;
+        private QuietThemePicker _themePicker;
         private Label _themeLabel;
         private Label _themeDescription;
         private ThemePreviewControl _themePreview;
@@ -254,6 +257,10 @@ namespace FrameBar
             _pageTransition = new PageTransitionLayer(Paper);
             _pageTransition.Visible = false;
             _pageHost.Controls.Add(_pageTransition);
+            _windowMotionLayer = new WindowMotionLayer(Paper);
+            _windowMotionLayer.Visible = false;
+            _windowMotionLayer.Enabled = false;
+            Controls.Add(_windowMotionLayer);
 
             BuildNavigation();
             BuildWindowButtons();
@@ -428,24 +435,24 @@ namespace FrameBar
             ThemeDefinition initial = ThemeCatalog.Get(_working.Theme);
 
             _themeLabel = MakeBodyLabel(page, "风格", _font, Muted);
-            _theme = new ComboBox();
-            _theme.Font = _font;
-            _theme.DropDownStyle = ComboBoxStyle.DropDownList;
-            _theme.DrawMode = DrawMode.OwnerDrawFixed;
-            _theme.IntegralHeight = false;
-            _theme.ItemHeight = Px(30);
-            _theme.DropDownWidth = Px(296);
-            _theme.FlatStyle = FlatStyle.Flat;
-            _theme.BackColor = PaperLight;
-            _theme.ForeColor = Ink;
-            _theme.AccessibleName = "界面主题";
+            _themePicker = new QuietThemePicker();
+            _themePicker.Font = _font;
+            _themePicker.UiScale = _scale;
+            _themePicker.FillColor = PaperLight;
+            _themePicker.HoverFillColor = Color.FromArgb(247, 243, 235);
+            _themePicker.BorderColor = Color.FromArgb(190, 183, 169);
+            _themePicker.FocusBorderColor = Copper;
+            _themePicker.InkColor = Ink;
+            _themePicker.MutedColor = Color.FromArgb(110, 103, 91);
+            _themePicker.CheckColor = CopperDark;
+            _themePicker.AccessibleName = "界面主题";
+            _themePicker.AccessibleDescription = "按上、下方向键浏览，按回车选择";
             ThemeDefinition[] themes = ThemeCatalog.All;
-            for (int i = 0; i < themes.Length; i++) _theme.Items.Add(themes[i]);
+            _themePicker.Items = themes;
             int initialIndex = ThemeCatalog.IndexOf(initial.Id);
-            _theme.SelectedIndex = initialIndex >= 0 ? initialIndex : 0;
-            _theme.DrawItem += DrawThemeChoice;
-            _theme.TabIndex = NextTab();
-            page.Controls.Add(_theme);
+            _themePicker.SelectedIndex = initialIndex >= 0 ? initialIndex : 0;
+            _themePicker.TabIndex = NextTab();
+            page.Controls.Add(_themePicker);
 
             _themeDescription = MakeBodyLabel(page, initial.Blurb, _smallFont, Muted);
             _themePreview = new ThemePreviewControl(initial, _scale, _font, _smallFont);
@@ -454,9 +461,9 @@ namespace FrameBar
             _themeNote = MakeBodyLabel(page,
                 "预览使用合成场景；点击「确定」后才会应用到悬浮条。", _captionFont, Muted);
 
-            _theme.SelectedIndexChanged += delegate
+            _themePicker.SelectedIndexChanged += delegate
             {
-                ThemeDefinition selected = _theme.SelectedItem as ThemeDefinition;
+                ThemeDefinition selected = _themePicker.SelectedItem;
                 if (selected == null) return;
                 _themeDescription.Text = selected.Blurb;
                 _themePreview.SetTheme(selected);
@@ -465,46 +472,7 @@ namespace FrameBar
                 Invalidate(new Rectangle(0, Math.Max(0, ClientSize.Height - Px(150)),
                     _sidebarWidth, Px(150)));
             };
-        }
-
-        private void DrawThemeChoice(object sender, DrawItemEventArgs e)
-        {
-            if (e.Index < 0 || e.Index >= _theme.Items.Count) return;
-            ThemeDefinition theme = (ThemeDefinition)_theme.Items[e.Index];
-            bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-            Color background = selected ? Color.FromArgb(238, 227, 211) : PaperLight;
-            using (var fill = new SolidBrush(background))
-                e.Graphics.FillRectangle(fill, e.Bounds);
-
-            float swatchX = e.Bounds.X + Px(9);
-            float swatchY = e.Bounds.Y + (e.Bounds.Height - Px(18)) / 2f;
-            RectangleF swatch = new RectangleF(swatchX, swatchY, Px(32), Px(18));
-            using (GraphicsPath path = RoundedRect(swatch, Px(4)))
-            {
-                using (var gradient = new LinearGradientBrush(
-                    new PointF(swatch.X, swatch.Y), new PointF(swatch.X, swatch.Bottom),
-                    theme.BackgroundTop, theme.BackgroundBottom))
-                    e.Graphics.FillPath(gradient, path);
-                if (theme.RequiresBackdrop)
-                {
-                    using (var shine = new LinearGradientBrush(
-                        new PointF(swatch.X, swatch.Y), new PointF(swatch.Right, swatch.Bottom),
-                        Color.FromArgb(88, 255, 255, 255), Color.FromArgb(0, 255, 255, 255)))
-                        e.Graphics.FillPath(shine, path);
-                }
-                using (var border = new Pen(Color.FromArgb(130, theme.IsLight ? theme.Ink : theme.Accent), 1f))
-                    e.Graphics.DrawPath(border, path);
-                using (var dot = new SolidBrush(theme.Accent))
-                    e.Graphics.FillEllipse(dot, swatch.X + Px(12), swatch.Y + Px(6), Px(5), Px(5));
-            }
-
-            Rectangle textBounds = new Rectangle(e.Bounds.X + Px(51), e.Bounds.Y,
-                e.Bounds.Width - Px(56), e.Bounds.Height);
-            TextRenderer.DrawText(e.Graphics, theme.Name, _font, textBounds, Ink,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
-                TextFormatFlags.EndEllipsis);
-            if ((e.State & DrawItemState.Focus) == DrawItemState.Focus)
-                e.DrawFocusRectangle();
+            page.Scroll += delegate { _themePicker.CloseDropDown(); };
         }
 
         private void BuildAppearancePage()
@@ -771,9 +739,9 @@ namespace FrameBar
             PagePanel themePage = _pages[0];
             _themeLabel.Location = new Point(_pad, Px(131));
             _themeLabel.Size = new Size(Px(56), Px(26));
-            _theme.Location = new Point(_pad + Px(58), Px(125));
-            _theme.Size = new Size(Px(296), Px(32));
-            int descriptionX = _theme.Right + Px(20);
+            _themePicker.Location = new Point(_pad + Px(58), Px(124));
+            _themePicker.Size = new Size(Px(296), Px(34));
+            int descriptionX = _themePicker.Right + Px(20);
             _themeDescription.Location = new Point(descriptionX, Px(129));
             _themeDescription.Size = new Size(Math.Max(Px(100), _pad + usableW - descriptionX), Px(44));
             _themePreview.Location = new Point(_pad, Px(198));
@@ -916,12 +884,26 @@ namespace FrameBar
         private void ShowPage(int index, bool focusNavigation)
         {
             if (index < 0 || index >= PageCount || _pages == null || _pages[index] == null) return;
+            if (_themePicker != null) _themePicker.CloseDropDown();
             if (_pageTransition != null && _pageTransition.Visible) FinishPageTransition();
             int previous = _activePageIndex;
             bool animate = _animationsEnabled && Visible && IsHandleCreated &&
                 _pageTransition != null && previous >= 0 && previous < PageCount && previous != index &&
                 _pages[previous].Width > 4 && _pages[previous].Height > 4;
             PagePanel outgoing = animate ? _pages[previous] : null;
+            PagePanel incoming = _pages[index];
+            if (animate)
+            {
+                // Put an opaque snapshot of the outgoing page over the host
+                // before changing which real page is visible. The host can
+                // therefore never expose a blank paint between the two pages.
+                Bitmap oldFrame = CapturePage(outgoing);
+                if (oldFrame == null || !PreparePageTransition(oldFrame, index > previous ? 1 : -1))
+                {
+                    if (oldFrame != null) oldFrame.Dispose();
+                    animate = false;
+                }
+            }
             _activePageIndex = index;
             for (int i = 0; i < PageCount; i++)
             {
@@ -933,7 +915,7 @@ namespace FrameBar
                 _navButtons[index].Focus();
             if (ClientSize.Width > 0)
                 Invalidate(new Rectangle(_sidebarWidth, 0, Math.Max(1, ClientSize.Width - _sidebarWidth), _titleHeight));
-            if (animate) StartPageTransition(outgoing, previous, index);
+            if (animate) StartPageTransition(incoming, previous, index);
         }
 
         // ------------------------------------------------------------------
@@ -951,26 +933,95 @@ namespace FrameBar
             return _windowAnimationTimer;
         }
 
+        private Bitmap CaptureWindowFrame()
+        {
+            try
+            {
+                if (ClientSize.Width <= 1 || ClientSize.Height <= 1) return null;
+                var bitmap = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb);
+                try
+                {
+                    DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+                    return bitmap;
+                }
+                catch
+                {
+                    bitmap.Dispose();
+                    return null;
+                }
+            }
+            catch { return null; }
+        }
+
+        private void ShowWindowMotionFrame(Bitmap frame)
+        {
+            if (_windowMotionLayer == null || frame == null) return;
+            _windowMotionLayer.SetFrame(frame);
+            _windowMotionLayer.Bounds = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
+            _windowMotionLayer.Visible = true;
+            _windowMotionLayer.BringToFront();
+        }
+
+        private void HideWindowMotionLayer()
+        {
+            if (_windowMotionLayer == null) return;
+            _windowMotionLayer.Visible = false;
+            _windowMotionLayer.ClearFrame();
+        }
+
+        private static Rectangle InterpolateBounds(Rectangle from, Rectangle to, float progress)
+        {
+            float p = Math.Max(0f, Math.Min(1f, progress));
+            return new Rectangle(
+                from.X + (int)Math.Round((to.X - from.X) * p),
+                from.Y + (int)Math.Round((to.Y - from.Y) * p),
+                from.Width + (int)Math.Round((to.Width - from.Width) * p),
+                from.Height + (int)Math.Round((to.Height - from.Height) * p));
+        }
+
         private void BeginOpenAnimation()
         {
-            if (!_animationsEnabled || !Visible || IsDisposed || !IsHandleCreated)
+            if (!_animationsEnabled || !Visible || IsDisposed || !IsHandleCreated ||
+                WindowState != FormWindowState.Normal)
             {
                 Opacity = 1;
                 return;
             }
-            _windowAnimationBase = Bounds;
-            _windowAnimationFromOpacity = 0f;
-            _windowAnimationOffset = Math.Max(4, Px(9));
-            // The clock starts on the first timer tick, after Windows has
-            // finished the initial (possibly expensive) first paint. Starting
-            // it here would let slow first paints swallow the whole motion.
+            Rectangle target = Bounds;
+            Bitmap frame = CaptureWindowFrame();
+            if (frame == null)
+            {
+                Opacity = 1f;
+                return;
+            }
+
+            _windowAnimationBase = target;
+            int growW = Math.Max(26, (int)Math.Round(target.Width * 0.045f));
+            int growH = Math.Max(20, (int)Math.Round(target.Height * 0.045f));
+            _windowAnimationStartBounds = new Rectangle(
+                target.X - growW / 2, target.Y - growH / 2,
+                target.Width + growW, target.Height + growH);
+            _windowAnimationEndBounds = target;
+            // Start already visible: the shrink should read as a window
+            // settling into place, not as a hidden window resizing and only
+            // then fading in.
+            _windowAnimationFromOpacity = 0.22f;
+            _windowAnimationZoom = true;
+            // Capture and overlay the finished sheet first. The visible window
+            // then starts slightly enlarged and settles into its real bounds;
+            // the snapshot keeps text and controls scaled together instead of
+            // reflowing them on every frame.
+            // Wait for the first timer tick before starting the clock. The
+            // first shown frame can include expensive initial painting; it
+            // must not consume most of the short scale motion.
             _windowAnimationStart = 0;
-            _windowAnimationDuration = 190;
+            _windowAnimationDuration = 210;
             _windowAnimationOpening = true;
             _windowAnimationClosing = false;
             _pendingDialogResult = null;
-            Opacity = 0f;
-            Location = new Point(_windowAnimationBase.X, _windowAnimationBase.Y + _windowAnimationOffset);
+            ShowWindowMotionFrame(frame);
+            Bounds = _windowAnimationStartBounds;
+            Opacity = _windowAnimationFromOpacity;
             EnsureWindowAnimationTimer().Start();
         }
 
@@ -979,6 +1030,35 @@ namespace FrameBar
             if (_windowAnimationTimer != null) _windowAnimationTimer.Stop();
             _windowAnimationOpening = false;
             _windowAnimationClosing = false;
+            _windowAnimationZoom = false;
+            HideWindowMotionLayer();
+        }
+
+        private void FinishOpeningAnimation()
+        {
+            if (!_windowAnimationOpening) return;
+            _windowAnimationOpening = false;
+            if (_windowAnimationTimer != null) _windowAnimationTimer.Stop();
+            if (IsHandleCreated && WindowState == FormWindowState.Normal &&
+                Bounds != _windowAnimationBase)
+                Bounds = _windowAnimationBase;
+            _normalBounds = _windowAnimationBase;
+            _lastWindowState = FormWindowState.Normal;
+            _windowAnimationZoom = false;
+            Opacity = 1f;
+            try { LayoutChrome(); } catch { }
+            HideWindowMotionLayer();
+            Invalidate(true);
+        }
+
+        private void FinishClosingAnimation()
+        {
+            if (_windowAnimationTimer != null) _windowAnimationTimer.Stop();
+            _windowAnimationClosing = false;
+            _windowAnimationZoom = false;
+            Opacity = 0f;
+            HideWindowMotionLayer();
+            CompleteClose();
         }
 
         private void OnWindowAnimationTick(object sender, EventArgs e)
@@ -991,28 +1071,21 @@ namespace FrameBar
             {
                 float eased = progress * progress * (3f - 2f * progress);
                 Opacity = _windowAnimationFromOpacity * (1f - eased);
-                Top = _windowAnimationBase.Y + (int)Math.Round(_windowAnimationOffset * eased);
+                if (_windowAnimationZoom)
+                    Bounds = InterpolateBounds(_windowAnimationStartBounds,
+                        _windowAnimationEndBounds, eased);
                 if (progress >= 1f)
-                {
-                    if (_windowAnimationTimer != null) _windowAnimationTimer.Stop();
-                    _windowAnimationClosing = false;
-                    Opacity = 0f;
-                    CompleteClose();
-                }
+                    FinishClosingAnimation();
             }
             else if (_windowAnimationOpening)
             {
                 float eased = 1f - (float)Math.Pow(1f - progress, 3.0);
-                Opacity = progress >= 1f ? 1f : eased;
-                Top = _windowAnimationBase.Y +
-                    (int)Math.Round(_windowAnimationOffset * (1f - eased));
-                if (progress >= 1f)
-                {
-                    if (_windowAnimationTimer != null) _windowAnimationTimer.Stop();
-                    _windowAnimationOpening = false;
-                    Opacity = 1f;
-                    Top = _windowAnimationBase.Y;
-                }
+                if (_windowAnimationZoom)
+                    Bounds = InterpolateBounds(_windowAnimationStartBounds,
+                        _windowAnimationEndBounds, eased);
+                Opacity = progress >= 1f ? 1f :
+                    _windowAnimationFromOpacity + (1f - _windowAnimationFromOpacity) * eased;
+                if (progress >= 1f) FinishOpeningAnimation();
             }
             else if (_windowAnimationTimer != null)
             {
@@ -1024,6 +1097,8 @@ namespace FrameBar
         {
             if (_allowClose || _windowAnimationClosing) return;
             _pendingDialogResult = result;
+            if (_themePicker != null) _themePicker.CloseDropDown();
+            if (_windowAnimationOpening) FinishOpeningAnimation();
             if (!_animationsEnabled || !Visible || !IsHandleCreated ||
                 WindowState == FormWindowState.Minimized)
             {
@@ -1032,11 +1107,26 @@ namespace FrameBar
             }
             _windowAnimationBase = Bounds;
             _windowAnimationFromOpacity = Math.Max(0f, Math.Min(1f, (float)Opacity));
-            _windowAnimationOffset = Math.Max(3, Px(6));
-            _windowAnimationStart = 0;
-            _windowAnimationDuration = 145;
             _windowAnimationOpening = false;
             _windowAnimationClosing = true;
+            _windowAnimationZoom = false;
+            if (WindowState == FormWindowState.Normal)
+            {
+                Bitmap frame = CaptureWindowFrame();
+                if (frame != null)
+                {
+                    int shrinkW = Math.Max(20, (int)Math.Round(Bounds.Width * 0.040f));
+                    int shrinkH = Math.Max(16, (int)Math.Round(Bounds.Height * 0.040f));
+                    _windowAnimationStartBounds = Bounds;
+                    _windowAnimationEndBounds = new Rectangle(
+                        Bounds.X + shrinkW / 2, Bounds.Y + shrinkH / 2,
+                        Bounds.Width - shrinkW, Bounds.Height - shrinkH);
+                    _windowAnimationZoom = true;
+                    ShowWindowMotionFrame(frame);
+                }
+            }
+            _windowAnimationStart = 0;
+            _windowAnimationDuration = 155;
             EnsureWindowAnimationTimer().Start();
         }
 
@@ -1066,7 +1156,7 @@ namespace FrameBar
                         FinishPageTransition();
                         return;
                     }
-                    float eased = progress * progress * (3f - 2f * progress);
+                    float eased = 1f - (float)Math.Pow(1f - progress, 3.0);
                     if (_pageTransition != null) _pageTransition.SetProgress(eased);
                 };
             }
@@ -1093,24 +1183,29 @@ namespace FrameBar
             catch { return null; }
         }
 
-        private void StartPageTransition(PagePanel outgoing, int previousIndex, int nextIndex)
+        private bool PreparePageTransition(Bitmap outgoing, int direction)
         {
-            if (_pageTransition == null || outgoing == null || nextIndex < 0 || nextIndex >= PageCount) return;
-            PagePanel incoming = _pages[nextIndex];
-            Bitmap oldFrame = CapturePage(outgoing);
-            Bitmap newFrame = CapturePage(incoming);
-            if (oldFrame == null || newFrame == null)
-            {
-                if (oldFrame != null) oldFrame.Dispose();
-                if (newFrame != null) newFrame.Dispose();
-                return;
-            }
+            if (_pageTransition == null || outgoing == null) return false;
             _pageTransition.Bounds = new Rectangle(0, 0, _pageHost.ClientSize.Width, _pageHost.ClientSize.Height);
-            _pageTransition.Begin(oldFrame, newFrame, nextIndex > previousIndex ? 1 : -1);
+            _pageTransition.BeginOutgoing(outgoing, direction);
             _pageTransition.Visible = true;
             _pageTransition.BringToFront();
+            _pageTransition.Update();
+            return true;
+        }
+
+        private void StartPageTransition(PagePanel incoming, int previousIndex, int nextIndex)
+        {
+            if (_pageTransition == null || incoming == null || nextIndex < 0 || nextIndex >= PageCount) return;
+            Bitmap newFrame = CapturePage(incoming);
+            if (newFrame == null)
+            {
+                FinishPageTransition();
+                return;
+            }
+            _pageTransition.SetIncoming(newFrame);
             _pageAnimationStart = Environment.TickCount;
-            _pageAnimationDuration = 165;
+            _pageAnimationDuration = 185;
             EnsurePageAnimationTimer().Start();
         }
 
@@ -1203,19 +1298,21 @@ namespace FrameBar
         {
             base.OnMove(e);
             if (WindowState == FormWindowState.Normal && _lastWindowState == FormWindowState.Normal &&
-                !_suppressNormalBounds && Width > 0 && Height > 0)
+                !_suppressNormalBounds && !_windowAnimationOpening && !_windowAnimationClosing &&
+                Width > 0 && Height > 0)
                 _normalBounds = Bounds;
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            try { _theme.Focus(); } catch { }
+            try { _themePicker.Focus(); } catch { }
             BeginOpenAnimation();
         }
 
         protected override void OnResize(EventArgs e)
         {
+            if (_themePicker != null) _themePicker.CloseDropDown();
             FinishPageTransition();
             FormWindowState previousState = _lastWindowState;
             bool restoredByShell = (previousState == FormWindowState.Maximized ||
@@ -1224,6 +1321,37 @@ namespace FrameBar
                 _normalBounds.Width > 0 && _normalBounds.Height > 0;
             Rectangle savedNormal = _normalBounds;
             base.OnResize(e);
+            if ((_windowAnimationOpening || _windowAnimationClosing) &&
+                WindowState == FormWindowState.Normal)
+            {
+                // The form keeps its target layout underneath the topmost
+                // snapshot layer. Only that layer is stretched to the animated
+                // window bounds, so no child layout or recolouring is shown
+                // between frames.
+                if (_windowMotionLayer != null && _windowAnimationZoom)
+                {
+                    _windowMotionLayer.Bounds = new Rectangle(0, 0,
+                        Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height));
+                    _windowMotionLayer.Visible = true;
+                    _windowMotionLayer.Invalidate();
+                }
+                return;
+            }
+            if (_windowAnimationOpening || _windowAnimationClosing)
+            {
+                bool wasClosing = _windowAnimationClosing;
+                if (_windowAnimationTimer != null) _windowAnimationTimer.Stop();
+                _windowAnimationOpening = false;
+                _windowAnimationClosing = false;
+                _windowAnimationZoom = false;
+                HideWindowMotionLayer();
+                Opacity = wasClosing ? 0f : 1f;
+                if (wasClosing)
+                {
+                    CompleteClose();
+                    return;
+                }
+            }
             if (restoredByShell)
             {
                 // Taskbar clicks, Win+Down and other shell restores bypass our
@@ -1289,10 +1417,21 @@ namespace FrameBar
             // here and let the button's own Click handler animate first.
             if (keyData == Keys.Escape)
             {
+                if (_themePicker != null && _themePicker.IsDropDownOpen)
+                {
+                    _themePicker.CloseDropDown();
+                    return true;
+                }
                 BeginClose(DialogResult.Cancel);
                 return true;
             }
             return base.ProcessDialogKey(keyData);
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            if (_themePicker != null) _themePicker.CloseDropDown();
+            base.OnDeactivate(e);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1555,7 +1694,7 @@ namespace FrameBar
             // because the user pressed OK.
             if ((int)_intervalSeconds.Value != _initialIntervalSeconds)
                 next.NetIntervalMs = (int)_intervalSeconds.Value * 1000;
-            ThemeDefinition selectedTheme = _theme.SelectedItem as ThemeDefinition;
+            ThemeDefinition selectedTheme = _themePicker.SelectedItem;
             if (selectedTheme != null) next.Theme = selectedTheme.Id;
 
             if (!next.HasCompactField)
@@ -1577,6 +1716,7 @@ namespace FrameBar
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            if (_themePicker != null) _themePicker.CloseDropDown();
             if (!_allowClose && Visible && IsHandleCreated &&
                 e.CloseReason == CloseReason.UserClosing)
             {
@@ -1590,6 +1730,13 @@ namespace FrameBar
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             FinishPageTransition();
+            EndWindowAnimation();
+            if (_themePicker != null) _themePicker.CloseDropDown();
+            if (_windowMotionLayer != null)
+            {
+                try { _windowMotionLayer.Dispose(); } catch { }
+                _windowMotionLayer = null;
+            }
             try { if (_windowAnimationTimer != null) { _windowAnimationTimer.Stop(); _windowAnimationTimer.Dispose(); } } catch { }
             try { if (_pageAnimationTimer != null) { _pageAnimationTimer.Stop(); _pageAnimationTimer.Dispose(); } } catch { }
             Font[] fonts = { _font, _smallFont, _captionFont, _titleFont, _subtitleFont,
@@ -1603,9 +1750,11 @@ namespace FrameBar
         }
 
         /// <summary>
-        /// Opaque cross-fade layer over the page host. It draws the outgoing
-        /// page snapshot underneath the incoming snapshot, whose alpha rises
-        /// from 0 to 1 while sliding a few pixels into place.
+        /// Opaque page-push layer. The outgoing snapshot covers the host from
+        /// the first frame; the incoming snapshot slides in over it edge to
+        /// edge, never fading through the paper colour. There is therefore no
+        /// blank flash and no double exposure while the real pages swap
+        /// underneath.
         /// </summary>
         private sealed class PageTransitionLayer : Control
         {
@@ -1624,12 +1773,22 @@ namespace FrameBar
                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             }
 
-            public void Begin(Bitmap outgoing, Bitmap incoming, int direction)
+            public void BeginOutgoing(Bitmap outgoing, int direction)
             {
                 ClearFrames();
                 _outgoing = outgoing;
-                _incoming = incoming;
                 _direction = direction >= 0 ? 1 : -1;
+                _progress = 0f;
+                Invalidate();
+            }
+
+            public void SetIncoming(Bitmap incoming)
+            {
+                if (_incoming != null)
+                {
+                    try { _incoming.Dispose(); } catch { }
+                }
+                _incoming = incoming;
                 _progress = 0f;
                 Invalidate();
             }
@@ -1661,38 +1820,78 @@ namespace FrameBar
                 if (_outgoing == null && _incoming == null) return;
                 g.InterpolationMode = InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
-                // Fade through the paper rather than double-exposing two dense
-                // pages of text. The old page leaves first; the new one begins
-                // just before it is gone and slides a few pixels into place.
-                float oldAlpha = Math.Max(0f, Math.Min(1f, 1f - _progress / 0.46f));
-                float newAlpha = Math.Max(0f, Math.Min(1f, (_progress - 0.40f) / 0.60f));
-                if (_outgoing != null && oldAlpha > 0.001f)
+                if (_outgoing != null)
                 {
-                    int oldX = (int)Math.Round(-_direction * 4f * _progress);
-                    DrawWithAlpha(g, _outgoing, oldX, oldAlpha);
+                    g.DrawImage(_outgoing, new Rectangle(0, 0, _outgoing.Width, _outgoing.Height),
+                        0, 0, _outgoing.Width, _outgoing.Height, GraphicsUnit.Pixel);
                 }
-                if (_incoming != null && newAlpha > 0.001f)
+                if (_incoming != null && _progress > 0.0001f)
                 {
-                    int newX = (int)Math.Round(_direction * 12f * (1f - _progress));
-                    DrawWithAlpha(g, _incoming, newX, newAlpha);
-                }
-            }
-
-            private static void DrawWithAlpha(Graphics g, Bitmap bitmap, int x, float alpha)
-            {
-                using (var attributes = new ImageAttributes())
-                {
-                    var matrix = new ColorMatrix();
-                    matrix.Matrix33 = alpha;
-                    attributes.SetColorMatrix(matrix);
-                    g.DrawImage(bitmap, new Rectangle(x, 0, bitmap.Width, bitmap.Height),
-                        0, 0, bitmap.Width, bitmap.Height, GraphicsUnit.Pixel, attributes);
+                    int offset = (int)Math.Round(_direction * Width * (1f - _progress));
+                    g.DrawImage(_incoming, new Rectangle(offset, 0, _incoming.Width, _incoming.Height),
+                        0, 0, _incoming.Width, _incoming.Height, GraphicsUnit.Pixel);
                 }
             }
 
             protected override void Dispose(bool disposing)
             {
                 if (disposing) ClearFrames();
+                base.Dispose(disposing);
+            }
+        }
+
+        /// <summary>
+        /// Full-client snapshot shown only while the real window changes bounds.
+        /// Stretching one cached frame keeps fonts, controls and borders in
+        /// proportion during the settle, without exposing child relayout.
+        /// </summary>
+        private sealed class WindowMotionLayer : Control
+        {
+            private readonly Color _paper;
+            private Bitmap _frame;
+
+            public WindowMotionLayer(Color paper)
+            {
+                _paper = paper;
+                TabStop = false;
+                Enabled = false;
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            }
+
+            public void SetFrame(Bitmap frame)
+            {
+                ClearFrame();
+                _frame = frame;
+                Invalidate();
+            }
+
+            public void ClearFrame()
+            {
+                if (_frame == null) return;
+                try { _frame.Dispose(); } catch { }
+                _frame = null;
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.Clear(_paper);
+                if (_frame == null || Width <= 1 || Height <= 1) return;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                using (var attributes = new ImageAttributes())
+                {
+                    attributes.SetWrapMode(WrapMode.TileFlipXY);
+                    g.DrawImage(_frame, new Rectangle(0, 0, Width, Height),
+                        0, 0, _frame.Width, _frame.Height, GraphicsUnit.Pixel, attributes);
+                }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) ClearFrame();
                 base.Dispose(disposing);
             }
         }

@@ -1454,7 +1454,7 @@ namespace FrameBar
         private void ShowAbout()
         {
             string msg =
-                "FrameBar 1.6.6\n" +
+                "FrameBar 1.6.7\n" +
                 "单文件、不安装、无遥测的性能悬浮条。\n\n" +
                 "FPS、1% Low 与帧耗时来自 Intel PresentMon 2.6.1（MIT License）。\n" +
                 "CPU、GPU、内存来自 Windows 性能计数器。\n\n" +

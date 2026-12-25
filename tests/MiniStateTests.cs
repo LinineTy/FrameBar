@@ -43,6 +43,12 @@ static class MiniStateTests
         if (!ok) failed++;
     }
 
+    static bool SamePixel(Color a, Color b)
+    {
+        return Math.Abs(a.R - b.R) <= 2 && Math.Abs(a.G - b.G) <= 2 &&
+            Math.Abs(a.B - b.B) <= 2 && Math.Abs(a.A - b.A) <= 2;
+    }
+
     static bool IsWindowAbove(IntPtr upper, IntPtr lower)
     {
         for (IntPtr h = Native.GetWindow(lower, Native.GW_HWNDPREV); h != IntPtr.Zero;
@@ -645,7 +651,7 @@ static class MiniStateTests
             Field<CheckBox>(dialog, "_autoMini").Checked = false;
             Field<CheckBox>(dialog, "_gameOnly").Checked = false;
             Field<QuietNumberBox>(dialog, "_intervalSeconds").Value = 3;
-            Field<ComboBox>(dialog, "_theme").SelectedIndex = ThemeCatalog.IndexOf("sakura");
+            Field<QuietThemePicker>(dialog, "_themePicker").SelectedIndex = ThemeCatalog.IndexOf("sakura");
             Field<CheckBox>(dialog, "_startup").Checked = true;
             Call(dialog, "SaveAndClose");
 
@@ -765,10 +771,112 @@ static class MiniStateTests
             while (stack.Count > 0)
             {
                 Control c = stack.Pop();
-                if (c is NumericUpDown || c is TrackBar) stockInput = true;
+                if (c is NumericUpDown || c is TrackBar || c is ComboBox) stockInput = true;
                 foreach (Control child in c.Controls) stack.Push(child);
             }
-            Check(!stockInput, "settings pages contain no stock NumericUpDown or TrackBar controls");
+            Check(!stockInput, "settings pages contain no stock NumericUpDown, TrackBar or ComboBox controls");
+        }
+    }
+
+    static void TestThemePicker()
+    {
+        using (var dialog = new SettingsForm(new AppSettings(), 1f, true, true))
+        {
+            dialog.UseAnimations = false;
+            dialog.StartPosition = FormStartPosition.Manual;
+            dialog.Location = new Point(-20000, -20000);
+            dialog.ShowInTaskbar = false;
+            dialog.Show();
+            Application.DoEvents();
+
+            QuietThemePicker picker = Field<QuietThemePicker>(dialog, "_themePicker");
+            Check(picker.GetType().BaseType == typeof(Control) &&
+                picker.AccessibleRole == AccessibleRole.ComboBox && picker.AccessibleName == "界面主题",
+                "the theme chooser is one accessible, fully owner-painted control");
+
+            var down = new KeyEventArgs(Keys.Down);
+            Call(picker, "OnKeyDown", down);
+            Application.DoEvents();
+            Control popup = Field<Control>(picker, "_popup");
+            Check(down.Handled && picker.IsDropDownOpen && popup != null && popup.Visible &&
+                popup.Parent == dialog,
+                "pressing Down opens an in-window list overlay instead of a native drop-down");
+            Check(picker.VisibleItemCount == ThemeCatalog.All.Length && ThemeCatalog.All.Length == 9,
+                "the normal-height list shows all nine themes without needing a scrollbar");
+
+            bool stockCombo = false;
+            var stack = new Stack<Control>();
+            stack.Push(dialog);
+            while (stack.Count > 0)
+            {
+                Control c = stack.Pop();
+                if (c is ComboBox) stockCombo = true;
+                foreach (Control child in c.Controls) stack.Push(child);
+            }
+            Check(!stockCombo, "the whole open settings window contains no native ComboBox");
+            Check(Field<int>(picker, "_highlightedIndex") == 1 && picker.SelectedIndex == 0,
+                "moving through the open list highlights without applying until confirmed");
+
+            var enter = new KeyEventArgs(Keys.Enter);
+            Call(picker, "OnKeyDown", enter);
+            Application.DoEvents();
+            ThemePreviewControl preview = Field<ThemePreviewControl>(dialog, "_themePreview");
+            Label description = Field<Label>(dialog, "_themeDescription");
+            Check(enter.Handled && !picker.IsDropDownOpen && picker.SelectedItem.Id == "aurora" &&
+                Field<ThemeDefinition>(preview, "_theme").Id == "aurora" &&
+                description.Text == ThemeCatalog.Get("aurora").Blurb,
+                "Enter commits the highlighted theme and refreshes the description and live preview");
+
+            Call(picker, "OnKeyDown", new KeyEventArgs(Keys.Down));
+            Application.DoEvents();
+            var escape = new KeyEventArgs(Keys.Escape);
+            Call(picker, "OnKeyDown", escape);
+            Application.DoEvents();
+            Check(escape.Handled && !picker.IsDropDownOpen && picker.SelectedItem.Id == "aurora" &&
+                dialog.Visible,
+                "Escape closes the open theme list without changing the selection or closing settings");
+
+            picker.OpenDropDown();
+            Application.DoEvents();
+            Call(picker, "OnKeyDown", new KeyEventArgs(Keys.End));
+            Message outsideClick = new Message();
+            outsideClick.HWnd = dialog.Handle;
+            outsideClick.Msg = 0x0201;
+            bool swallowed = picker.PreFilterMessage(ref outsideClick);
+            Application.DoEvents();
+            Check(!swallowed && !picker.IsDropDownOpen && picker.SelectedItem.Id == "aurora",
+                "clicking elsewhere dismisses the list without applying its highlighted row");
+
+            picker.OpenDropDown();
+            Application.DoEvents();
+            popup = Field<Control>(picker, "_popup");
+            int lastRowY = popup.Height - 10;
+            IntPtr clickAt = (IntPtr)((lastRowY << 16) | (20 & 0xFFFF));
+            Native.SendMessage(popup.Handle, 0x0201, new IntPtr(1), clickAt);
+            Application.DoEvents();
+            Check(picker.SelectedIndex == 8 && picker.SelectedItem.Id == "frostedglass" &&
+                !picker.IsDropDownOpen && dialog.Visible,
+                "clicking the last painted theme row selects it and closes the list");
+
+            dialog.MinimumSize = Size.Empty;
+            dialog.Size = new Size(940, 380);
+            Application.DoEvents();
+            picker.OpenDropDown();
+            Application.DoEvents();
+            popup = Field<Control>(picker, "_popup");
+            bool constrainedInside = picker.IsDropDownOpen &&
+                picker.VisibleItemCount < ThemeCatalog.All.Length &&
+                popup.Parent == dialog && popup.Top >= 0 &&
+                popup.Bottom <= dialog.ClientSize.Height;
+            int beforeScroll = Field<int>(picker, "_scrollOffset");
+            Call(popup, "OnMouseWheel", new MouseEventArgs(MouseButtons.None, 0, 12, 12, 120));
+            Application.DoEvents();
+            int afterScroll = Field<int>(picker, "_scrollOffset");
+            Check(constrainedInside && beforeScroll != afterScroll,
+                "when the window is too short the custom list stays inside it and scrolls without a native scrollbar");
+
+            picker.CloseDropDown();
+            dialog.Close();
         }
     }
 
@@ -780,41 +888,109 @@ static class MiniStateTests
             dialog.Location = new Point(-20000, -20000);
             dialog.ShowInTaskbar = false;
             dialog.UseAnimations = true;
+            bool sawOpeningShrink = false;
+            dialog.Resize += delegate
+            {
+                if (!dialog.Visible || !Field<bool>(dialog, "_windowAnimationOpening")) return;
+                Rectangle baseBounds = Field<Rectangle>(dialog, "_windowAnimationBase");
+                Rectangle startBounds = Field<Rectangle>(dialog, "_windowAnimationStartBounds");
+                if (dialog.Width < startBounds.Width && dialog.Width > baseBounds.Width &&
+                    dialog.Height < startBounds.Height && dialog.Height > baseBounds.Height)
+                    sawOpeningShrink = true;
+            };
             dialog.Show();
             Application.DoEvents();
-            bool startsHidden = dialog.Visible && dialog.Opacity < 0.5 &&
-                Field<bool>(dialog, "_windowAnimationOpening");
+            Rectangle target = Field<Rectangle>(dialog, "_windowAnimationBase");
+            Rectangle start = Field<Rectangle>(dialog, "_windowAnimationStartBounds");
+            Control motionLayer = Field<Control>(dialog, "_windowMotionLayer");
+            bool startsEnlarged = dialog.Visible && Field<bool>(dialog, "_windowAnimationOpening") &&
+                motionLayer.Visible && start.Width > target.Width && start.Height > target.Height &&
+                dialog.Width > target.Width && dialog.Opacity < 0.999f;
             bool opened = PumpUntil(delegate
             {
-                return !Field<bool>(dialog, "_windowAnimationOpening") && dialog.Opacity >= 0.999;
-            }, 1200);
-            Check(startsHidden && opened, "opening animates opacity from invisible to fully shown and then settles");
+                return !Field<bool>(dialog, "_windowAnimationOpening") && dialog.Opacity >= 0.999 &&
+                    dialog.Bounds == target;
+            }, 1500);
+            Check(startsEnlarged && sawOpeningShrink && opened && !motionLayer.Visible &&
+                Field<object>(motionLayer, "_frame") == null,
+                "opening starts slightly enlarged, shrinks into place and then releases its snapshot");
 
             Call(dialog, "ShowPage", 2, false);
             Control layer = Field<Control>(dialog, "_pageTransition");
-            Check(Field<int>(dialog, "_activePageIndex") == 2 && layer.Visible,
-                "switching pages displays the cross-fade layer immediately");
+            Check(Field<int>(dialog, "_activePageIndex") == 2 && layer.Visible &&
+                Field<Bitmap>(layer, "_outgoing") != null && Field<Bitmap>(layer, "_incoming") != null,
+                "switching pages mounts both full-page snapshots under an opaque cover immediately");
             bool sawPartial = false;
+            bool sawOpaqueOld = false;
+            bool sawOpaqueIncoming = false;
             Stopwatch pageWatch = Stopwatch.StartNew();
             while (layer.Visible && pageWatch.ElapsedMilliseconds < 1200)
             {
                 float progress = Field<float>(layer, "_progress");
-                if (progress > 0.02f && progress < 0.97f) sawPartial = true;
+                if (!sawPartial && progress > 0.25f && progress < 0.80f)
+                {
+                    sawPartial = true;
+                    using (var composed = new Bitmap(layer.Width, layer.Height))
+                    {
+                        layer.DrawToBitmap(composed, new Rectangle(0, 0, layer.Width, layer.Height));
+                        Bitmap outgoing = Field<Bitmap>(layer, "_outgoing");
+                        Bitmap incoming = Field<Bitmap>(layer, "_incoming");
+                        int offset = (int)Math.Round(layer.Width * (1f - progress));
+                        for (int y = 5; y < layer.Height && (!sawOpaqueOld || !sawOpaqueIncoming); y += 11)
+                        {
+                            for (int x = 0; x < layer.Width && (!sawOpaqueOld || !sawOpaqueIncoming); x += 7)
+                            {
+                                Color drawn = composed.GetPixel(x, y);
+                                if (x < offset && !sawOpaqueOld)
+                                {
+                                    Color oldPixel = outgoing.GetPixel(
+                                        Math.Min(x, outgoing.Width - 1), Math.Min(y, outgoing.Height - 1));
+                                    if (SamePixel(drawn, oldPixel)) sawOpaqueOld = true;
+                                }
+                                if (x > offset && x - offset < incoming.Width && !sawOpaqueIncoming)
+                                {
+                                    Color oldPixel = outgoing.GetPixel(
+                                        Math.Min(x, outgoing.Width - 1), Math.Min(y, outgoing.Height - 1));
+                                    Color newPixel = incoming.GetPixel(x - offset, Math.Min(y, incoming.Height - 1));
+                                    if (!SamePixel(oldPixel, newPixel) && SamePixel(drawn, newPixel))
+                                        sawOpaqueIncoming = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 Application.DoEvents();
                 Thread.Sleep(5);
             }
             Application.DoEvents();
-            Check(sawPartial && !layer.Visible && Field<object>(layer, "_incoming") == null &&
-                Field<object>(layer, "_outgoing") == null,
-                "page transition advances through intermediate frames and releases both snapshots when done");
+            Check(sawPartial && sawOpaqueOld && sawOpaqueIncoming && !layer.Visible &&
+                Field<object>(layer, "_incoming") == null && Field<object>(layer, "_outgoing") == null,
+                "page push keeps the old page opaque while the incoming page slides over it, with no blank or double-exposed frame");
 
             QuietButton cancel = Field<QuietButton>(dialog, "_cancelButton");
+            int closingResizeEvents = 0;
+            EventHandler closingOnResize = delegate
+            {
+                if (dialog.Visible && Field<bool>(dialog, "_windowAnimationClosing"))
+                    closingResizeEvents++;
+            };
+            dialog.Resize += closingOnResize;
             cancel.PerformClick();
             bool closingAnimated = dialog.Visible && Field<bool>(dialog, "_windowAnimationClosing");
-            bool closed = PumpUntil(delegate { return !dialog.Visible; }, 1200);
-            Check(closingAnimated && closed && Field<bool>(dialog, "_allowClose") &&
+            Rectangle closeBase = Field<Rectangle>(dialog, "_windowAnimationBase");
+            Rectangle closeEnd = Field<Rectangle>(dialog, "_windowAnimationEndBounds");
+            bool closePrepared = Field<bool>(dialog, "_windowAnimationZoom") &&
+                closeEnd.Width < closeBase.Width && closeEnd.Height < closeBase.Height &&
+                motionLayer.Visible;
+            bool closed = PumpUntil(delegate
+            {
+                return !dialog.Visible;
+            }, 1200);
+            dialog.Resize -= closingOnResize;
+            Check(closingAnimated && closePrepared && closingResizeEvents > 0 && closed &&
+                Field<bool>(dialog, "_allowClose") &&
                 dialog.DialogResult == DialogResult.Cancel,
-                "canceling animates the window away and still returns DialogResult.Cancel");
+                "canceling shrinks and fades the window away, then still returns DialogResult.Cancel");
         }
 
         using (var instant = new SettingsForm(new AppSettings(), 1f, true, true))
@@ -825,7 +1001,9 @@ static class MiniStateTests
             instant.UseAnimations = false;
             instant.Show();
             Application.DoEvents();
-            bool fullyShown = instant.Opacity >= 0.999 && !Field<bool>(instant, "_windowAnimationOpening");
+            Control instantLayer = Field<Control>(instant, "_windowMotionLayer");
+            bool fullyShown = instant.Opacity >= 0.999 && !Field<bool>(instant, "_windowAnimationOpening") &&
+                !instantLayer.Visible;
             instant.Close();
             Application.DoEvents();
             Check(fullyShown && !instant.Visible && Field<bool>(instant, "_allowClose"),
@@ -1538,6 +1716,7 @@ static class MiniStateTests
         if (only.Length == 0 || only == "window") TestSettingsWindowChrome();
         if (only.Length == 0 || only == "registry") TestSettingsPersistenceAndForm();
         if (only.Length == 0 || only == "controls") TestQuietControls();
+        if (only.Length == 0 || only == "picker") TestThemePicker();
         if (only.Length == 0 || only == "motion") TestSettingsAnimations();
         if (only.Length == 0 || only == "dpi") TestHighDpiLayout();
         if (only.Length == 0 || only == "tray") TestTrayMenuArrangement();

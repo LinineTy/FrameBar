@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [1.6.7] - 2026-12-26
+
+### 修复
+
+- 设置窗口打开时现在会从略大的尺寸缩小落位，关闭时略微缩小并淡出；不再只有淡入和位移动画。
+- 切换设置页时旧页保持不透明，新页从侧边滑入，不再经过空白淡出层，消除了闪白和文字重影。
+- 主题选择改为与界面一致的自绘控件：圆角选择框、完整显示九套主题的列表、勾选标记和窄滚动条均由程序绘制，不再露出系统原生下拉框。
+
 ## [1.6.6] - 2026-12-26
 
 ### 变更
@@ -111,7 +119,8 @@
 - 修复 GPU 占用在 60 FPS 时长期显示 100%：按引擎分别汇总进程实例并计算利用率，再取最忙的引擎，不再跨引擎相加后截断。
 - 单行文字改为按实际字形边界居中，解决大号数字和标签视觉偏上的问题。
 
-[Unreleased]: https://github.com/LinineTy/FrameBar/compare/v1.6.6...HEAD
+[Unreleased]: https://github.com/LinineTy/FrameBar/compare/v1.6.7...HEAD
+[1.6.7]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.7
 [1.6.6]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.6
 [1.6.5]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.5
 [1.6.4]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.4

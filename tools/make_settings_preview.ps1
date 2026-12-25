@@ -1,4 +1,4 @@
-param([string]$Out = "", [int]$Page = 2)
+param([string]$Out = "", [int]$Page = 2, [switch]$OpenTheme)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $obj = Join-Path $root 'obj'
@@ -12,5 +12,5 @@ $tool = Join-Path $obj 'make_settings_preview.exe'
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Security.dll `
     (Join-Path $root 'tools\make_settings_preview.cs') @sources
 if ($LASTEXITCODE -ne 0) { throw 'settings preview tool build failed' }
-& $tool $Out $Page
+if ($OpenTheme) { & $tool $Out $Page open } else { & $tool $Out $Page }
 if ($LASTEXITCODE -ne 0) { throw 'settings preview render failed' }
