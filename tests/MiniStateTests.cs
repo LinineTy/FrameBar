@@ -38,6 +38,14 @@ static class MiniStateTests
         if (!ok) failed++;
     }
 
+    static bool IsWindowAbove(IntPtr upper, IntPtr lower)
+    {
+        for (IntPtr h = Native.GetWindow(lower, Native.GW_HWNDPREV); h != IntPtr.Zero;
+             h = Native.GetWindow(h, Native.GW_HWNDPREV))
+            if (h == upper) return true;
+        return false;
+    }
+
     static List<string> CompactKinds(OverlayForm form)
     {
         var kinds = new List<string>();
@@ -964,6 +972,79 @@ static class MiniStateTests
         Check(ended && completed, "the tray Quit command ends the message loop and exits cleanly");
     }
 
+    static void TestTopmostMaintenance()
+    {
+        const uint raiseFlags = Native.SWP_NOMOVE | Native.SWP_NOSIZE |
+            Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER;
+        using (var form = new OverlayForm(new Options { Demo = true }, false))
+        using (var game = new Form())
+        {
+            form.Show();
+            Application.DoEvents();
+            IntPtr bar = form.Handle;
+            long ex = Native.GetWindowLongPtr(bar, Native.GWL_EXSTYLE).ToInt64();
+            Check((ex & Native.WS_EX_TOPMOST) != 0, "the bar window is created topmost");
+
+            // Simulate a game that goes borderless full-screen and puts its own
+            // window at the front of the topmost band after the bar exists.
+            game.Text = "FrameBar topmost probe game";
+            game.FormBorderStyle = FormBorderStyle.None;
+            game.StartPosition = FormStartPosition.Manual;
+            game.Bounds = Screen.FromHandle(bar).Bounds;
+            game.ShowInTaskbar = false;
+            game.TopMost = true;
+            game.Show();
+            Application.DoEvents();
+            Native.SetWindowPos(game.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, raiseFlags);
+            Check(IsWindowAbove(game.Handle, bar),
+                "a topmost full-screen game shown later sits above the bar despite the topmost flag");
+
+            IntPtr foregroundBefore = Native.GetForegroundWindow();
+            bool raised = (bool)typeof(OverlayForm).GetMethod("EnsureTopmost", flags).Invoke(form, null);
+            IntPtr foregroundAfter = Native.GetForegroundWindow();
+            Check(raised && IsWindowAbove(bar, game.Handle),
+                "EnsureTopmost puts the bar back above a topmost full-screen game");
+            Check(foregroundBefore == foregroundAfter,
+                "topmost repair uses SWP_NOACTIVATE and does not steal focus");
+
+            // The tray menu is topmost too; the repair must not cover it.
+            Native.SetWindowPos(game.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, raiseFlags);
+            var menu = new ContextMenuStrip();
+            SetField(form, "_openMenu", menu);
+            bool raisedWhileMenuOpen = (bool)typeof(OverlayForm).GetMethod("EnsureTopmost", flags).Invoke(form, null);
+            Check(!raisedWhileMenuOpen && IsWindowAbove(game.Handle, bar),
+                "topmost repair is skipped while the tray menu is open");
+            SetField(form, "_openMenu", null);
+            menu.Dispose();
+            typeof(OverlayForm).GetMethod("EnsureTopmost", flags).Invoke(form, null);
+            Check(IsWindowAbove(bar, game.Handle), "topmost repair resumes after the tray menu closes");
+
+            // The real 250 ms tick must do the same repair automatically, not
+            // only when the helper happens to be called by hand.
+            Native.SetWindowPos(game.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, raiseFlags);
+            var wait = Stopwatch.StartNew();
+            while (!IsWindowAbove(bar, game.Handle) && wait.ElapsedMilliseconds < 1500)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+            Check(IsWindowAbove(bar, game.Handle),
+                "the regular timer tick repairs the bar's topmost position over a full-screen game");
+
+            // Explorer/game full-screen transitions can also strip the flag.
+            Native.SetWindowPos(bar, new IntPtr(-2), 0, 0, 0, 0, raiseFlags);
+            ex = Native.GetWindowLongPtr(bar, Native.GWL_EXSTYLE).ToInt64();
+            Check((ex & Native.WS_EX_TOPMOST) == 0, "test setup cleared the bar's topmost flag");
+            raised = (bool)typeof(OverlayForm).GetMethod("EnsureTopmost", flags).Invoke(form, null);
+            ex = Native.GetWindowLongPtr(bar, Native.GWL_EXSTYLE).ToInt64();
+            Check(raised && (ex & Native.WS_EX_TOPMOST) != 0 && IsWindowAbove(bar, game.Handle),
+                "a bar whose topmost flag was lost gets it back above the game");
+
+            game.Close();
+            form.Close();
+        }
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -978,6 +1059,7 @@ static class MiniStateTests
         if (only.Length == 0 || only == "gpu") TestGpuAggregation();
         if (only.Length == 0 || only == "fps") TestFpsSmoothing();
         if (only.Length == 0 || only == "exit") TestHideRestoreAndTrayExitFlow();
+        if (only.Length == 0 || only == "topmost") TestTopmostMaintenance();
 
         Console.WriteLine(failed == 0 ? "ALL MINI STATE TESTS PASSED" : failed + " MINI STATE TEST(S) FAILED");
         Environment.ExitCode = failed;

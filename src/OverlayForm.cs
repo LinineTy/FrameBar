@@ -933,6 +933,43 @@ namespace FrameBar
             }
         }
 
+        /// <summary>
+        /// The bar is created topmost, but that flag only puts it in the
+        /// topmost band -- it does not guarantee the top position inside that
+        /// band. A full-screen game that shows its own topmost window later
+        /// ends up above the bar even though WS_EX_TOPMOST is still set.
+        /// Re-raise the bar without activating it, and only when it has
+        /// actually lost its topmost flag or is behind such a window.
+        /// </summary>
+        private bool EnsureTopmost()
+        {
+            if (!IsHandleCreated || !Visible || _hidden || _exiting) return false;
+            // Never fight our own tray menu or a drag gesture.
+            if (_openMenu != null || _dragging) return false;
+
+            long ex = Native.GetWindowLongPtr(Handle, Native.GWL_EXSTYLE).ToInt64();
+            bool lostFlag = (ex & Native.WS_EX_TOPMOST) == 0;
+            if (!lostFlag && !IsBehindTopmostFullscreenWindow()) return false;
+
+            return Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+        }
+
+        /// <summary>True when a visible topmost full-screen window currently
+        /// precedes the overlay in z-order.</summary>
+        private bool IsBehindTopmostFullscreenWindow()
+        {
+            for (IntPtr above = Native.GetWindow(Handle, Native.GW_HWNDPREV); above != IntPtr.Zero;
+                 above = Native.GetWindow(above, Native.GW_HWNDPREV))
+            {
+                if (!Native.IsWindowVisible(above)) continue;
+                long ex = Native.GetWindowLongPtr(above, Native.GWL_EXSTYLE).ToInt64();
+                if ((ex & Native.WS_EX_TOPMOST) == 0) continue;
+                if (CoversScreen(above)) return true;
+            }
+            return false;
+        }
+
         private bool IsDockedAtTop()
         {
             Rectangle wa = Screen.FromRectangle(Bounds).WorkingArea;
@@ -1293,7 +1330,7 @@ namespace FrameBar
         private void ShowAbout()
         {
             string msg =
-                "FrameBar 1.6.2\n" +
+                "FrameBar 1.6.3\n" +
                 "单文件、不安装、无遥测的性能悬浮条。\n\n" +
                 "FPS、1% Low 与帧耗时来自 Intel PresentMon 2.6.1（MIT License）。\n" +
                 "CPU、GPU、内存来自 Windows 性能计数器。\n\n" +
@@ -1303,7 +1340,7 @@ namespace FrameBar
                 "托盘双击或 " + (_visibilityHotkeyName.Length > 0 ? _visibilityHotkeyName : "托盘菜单") +
                 " 可重新显示；真正的退出在托盘右键菜单中。\n" +
                 "九套主题（含实时折射的液态玻璃与漫射的磨砂玻璃）、时间、上传/下载速度和 20%–100% 不透明度均可配置；开机自启动使用当前用户登录启动项。\n" +
-                "建议游戏使用“无边框窗口”模式。";
+                "全屏时悬浮条会自动保持置顶；独占全屏无法被普通窗口覆盖，请使用“无边框窗口”模式。";
             MessageBox.Show(msg, "关于 FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -1440,6 +1477,7 @@ namespace FrameBar
                     " ram=" + _ram.ToString("0.0") + " target=" + _targetName + " fps=" +
                     (_lastStat.Valid ? _lastStat.Fps.ToString("0.0") : "-") + " problem=" + _captureProblem);
             RenderLayered();
+            EnsureTopmost();
         }
 
         /// <summary>
@@ -1814,6 +1852,13 @@ namespace FrameBar
             bool hasCaption = (style & 0x00C00000L) != 0;
             bool popup = (style & 0x80000000L) != 0;
             if (hasCaption || !popup) return false;
+            return CoversScreen(hwnd);
+        }
+
+        /// <summary>True when the window's rectangle fills (almost) its monitor.</summary>
+        private static bool CoversScreen(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
             Native.RECT rect;
             if (!Native.GetWindowRect(hwnd, out rect)) return false;
             Rectangle screen = Screen.FromHandle(hwnd).Bounds;
