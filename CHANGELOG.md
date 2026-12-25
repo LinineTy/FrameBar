@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [1.6.8] - 2026-12-26
+
+### 修复
+
+- 点击任务栏按钮最小化设置窗口时，窗口会像普通程序一样缩小到任务栏，再次点击会从任务栏恢复，不再闪一下直接消失。
+
+### 变更
+
+- Release 新增带版本号的压缩包 `FrameBar-v1.6.8.zip`，内含 `FrameBar.exe`、`README.md` 与 `LICENSE`；程序文件版本同步为 `1.6.8.0`。可执行文件本身仍叫 `FrameBar.exe`，覆盖升级后原有的开机自启动路径和任务栏固定项不受影响。
+
 ## [1.6.7] - 2026-12-26
 
 ### 修复
@@ -119,7 +129,8 @@
 - 修复 GPU 占用在 60 FPS 时长期显示 100%：按引擎分别汇总进程实例并计算利用率，再取最忙的引擎，不再跨引擎相加后截断。
 - 单行文字改为按实际字形边界居中，解决大号数字和标签视觉偏上的问题。
 
-[Unreleased]: https://github.com/LinineTy/FrameBar/compare/v1.6.7...HEAD
+[Unreleased]: https://github.com/LinineTy/FrameBar/compare/v1.6.8...HEAD
+[1.6.8]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.8
 [1.6.7]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.7
 [1.6.6]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.6
 [1.6.5]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.5

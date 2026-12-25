@@ -1,1 +1,2 @@
-29cad0bf1c70a238630dd77888f09b491a90cd873ab8846348c8f69f5cf7bcfb  dist/FrameBar.exe
+018f7705fad627a5002d784bfac258fd24f535f915e6eee3045ad419aec29be8  FrameBar.exe
+579e7395ce1e6aca8de6603ddd04c9b6da0db46a2abbad6d5f7d039baac9600e  FrameBar-v1.6.8.zip

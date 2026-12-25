@@ -17,6 +17,9 @@ static class MiniStateTests
     static int failed;
     static BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
     static T Field<T>(object target, string name)
     {
         return (T)target.GetType().GetField(name, flags).GetValue(target);
@@ -403,10 +406,11 @@ static class MiniStateTests
             IntPtr handle = dialog.Handle;
             long style = Native.GetWindowLongPtr(handle, Native.GWL_STYLE).ToInt64();
             long exStyle = Native.GetWindowLongPtr(handle, Native.GWL_EXSTYLE).ToInt64();
-            Check((style & 0x00080000L) != 0 && (style & 0x00040000L) != 0 &&
+            Check((style & 0x00C00000L) == 0x00C00000L && (style & 0x00080000L) != 0 &&
+                (style & 0x00040000L) != 0 &&
                 (style & 0x00020000L) != 0 && (style & 0x00010000L) != 0 &&
                 (exStyle & 0x00040000L) != 0,
-                "settings window keeps system menu, thick frame, min/max boxes and taskbar style (" +
+                "settings window keeps caption capability for native taskbar animations, system menu, thick frame, min/max boxes and taskbar style (" +
                 "0x" + style.ToString("X") + " / 0x" + exStyle.ToString("X") + ")");
 
             Control[] pages = Field<Control[]>(dialog, "_pages");
@@ -515,6 +519,18 @@ static class MiniStateTests
                 "resizing a scrolled page keeps its controls at fixed logical positions and preserves scroll (" +
                 beforeScroll + " -> " + afterScroll + ", logical top " + originalLogical.Y + " -> " +
                 logicalTopAfterResize + ")");
+
+            Rectangle beforeTaskbarMinimize = dialog.Bounds;
+            Native.SendMessage(handle, 0x0112, new IntPtr(0xF020), IntPtr.Zero);
+            PumpFor(220);
+            bool minimizedFromTaskbarCommand = dialog.Visible &&
+                dialog.WindowState == FormWindowState.Minimized;
+            ShowWindow(handle, 9);
+            PumpFor(260);
+            bool restoredFromTaskbar = dialog.Visible &&
+                dialog.WindowState == FormWindowState.Normal && dialog.Bounds == beforeTaskbarMinimize;
+            Check(minimizedFromTaskbarCommand && restoredFromTaskbar,
+                "taskbar-style minimize keeps the window alive in the taskbar and the next activation restores its exact bounds");
         }
     }
 

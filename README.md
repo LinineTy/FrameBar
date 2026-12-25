@@ -20,13 +20,13 @@
 
 ## 下载与运行
 
-到 [Releases](https://github.com/LinineTy/FrameBar/releases/latest) 下载 `FrameBar.exe`，双击运行。发布页另附 `SHA256SUMS.txt` 用于校验文件。若首次运行时出现 Windows SmartScreen 的未知发布者提示，按下文「故障排查」处理。
+到 [Releases](https://github.com/LinineTy/FrameBar/releases/latest) 下载带版本号的 `FrameBar-v1.6.8.zip`，解压后双击 `FrameBar.exe`；也可以直接下载未压缩的 `FrameBar.exe`。压缩包内同时有 `README.md` 与 `LICENSE`。发布页另附 `SHA256SUMS.txt` 用于校验文件；`FrameBar.exe` 的文件属性里也能看到版本 `1.6.8.0`。若首次运行时出现 Windows SmartScreen 的未知发布者提示，按下文「故障排查」处理。
 
 - 系统：Windows 10 / 11 x64，需要 .NET Framework 4.8（系统通常已自带）。
 - 权限：首次启动会请求管理员权限以启用 FPS 采集。拒绝 UAC 后仍可使用 CPU、内存、GPU、时间与网速，之后可在托盘菜单重新提权。
 - 首次以管理员身份采集 FPS 时，程序会把内置的 `PresentMon-2.6.1-x64.exe` 释放到 `C:\ProgramData\FrameBar\`，每次加载都会校验 SHA-256。
 
-程序是绿色单文件，用新版 `FrameBar.exe` 覆盖旧版即可升级，已有设置会保留。
+程序是绿色单文件，从压缩包解压出新的 `FrameBar.exe` 覆盖旧版即可升级，已有设置、开机自启动路径和任务栏固定项都会保留。
 
 ## 使用
 
@@ -91,9 +91,9 @@
 ## 故障排查
 
 **首次运行提示「Windows 已保护你的电脑」「发布者未知」，或 SmartScreen 暂时无法访问**
-这是因为从浏览器下载的文件带有 Internet 来源标记，而 FrameBar 的发布文件目前没有受信任的代码签名。先到 Release 核对 `SHA256SUMS.txt`（在文件所在目录执行 `Get-FileHash .\FrameBar.exe -Algorithm SHA256`），确认一致后点「更多信息」→「仍要运行」；若显示「运行 / 不运行」，点「运行」。
+这是因为从浏览器下载的文件带有 Internet 来源标记，而 FrameBar 的发布文件目前没有受信任的代码签名。先到 Release 核对 `SHA256SUMS.txt`（在解压后的文件所在目录执行 `Get-FileHash .\FrameBar.exe -Algorithm SHA256`），确认一致后点「更多信息」→「仍要运行」；若显示「运行 / 不运行」，点「运行」。
 
-只想为当前文件解除提示：右键 `FrameBar.exe` →「属性」→「常规」→ 勾选「解除锁定」→「应用」；或在 PowerShell 执行 `Unblock-File -LiteralPath .\FrameBar.exe`（先切到文件所在目录），再重新打开。不要关闭整个 Microsoft Defender SmartScreen。要消除所有下载用户的该提示，需要受信任的代码签名证书和持续的下载信誉；程序本身不能也不应该绕过 SmartScreen。
+只想为当前文件解除提示：右键 `FrameBar.exe` →「属性」→「常规」→ 勾选「解除锁定」→「应用」；或在 PowerShell 执行 `Unblock-File -LiteralPath .\FrameBar.exe`（先切到文件所在目录），再重新打开。如果下载的是压缩包，也可以先对压缩包执行同样的步骤再解压。不要关闭整个 Microsoft Defender SmartScreen。要消除所有下载用户的该提示，需要受信任的代码签名证书和持续的下载信誉；程序本身不能也不应该绕过 SmartScreen。
 
 **FPS 一直是 `—`，或托盘显示「需要管理员权限」**
 确认 FrameBar 以管理员身份运行。开机自启动不会自动提权；可在托盘右键「帮助与诊断」点「以管理员身份重启（启用 FPS）」。也请确认游戏已在前台，并尝试「无边框窗口 / 全屏窗口化」。其它读数正常而 FPS 单独缺失，通常是权限或采集环节的问题。
@@ -146,7 +146,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run-tests.ps1
 ```
 
-构建产物为 `dist\FrameBar.exe`。源码在 `src\`，回归测试在 `tests\`，内置 PresentMon 与许可在 `vendor\`，图标与预览生成脚本在 `assets\`、`tools\`。界面与系统采样使用 WinForms 和系统性能计数器，没有第三方运行库依赖。
+构建产物为 `dist\FrameBar.exe` 和带版本号的 `dist\FrameBar-v<版本>.zip`（内含 `FrameBar.exe`、`README.md` 与 `LICENSE`）；构建同时更新 `SHA256SUMS.txt`。源码在 `src\`，回归测试在 `tests\`，内置 PresentMon 与许可在 `vendor\`，图标与预览生成脚本在 `assets\`、`tools\`。界面与系统采样使用 WinForms 和系统性能计数器，没有第三方运行库依赖。
 
 ## 反馈与贡献
 

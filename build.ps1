@@ -35,4 +35,30 @@ if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
 Copy-Item -LiteralPath $stageExe -Destination $outExe -Force
 $file = Get-Item $outExe
 "Built $($file.FullName) ($($file.Length) bytes)"
-Get-FileHash $outExe -Algorithm SHA256 | Select-Object Hash
+
+$assemblyInfo = Get-Content -LiteralPath (Join-Path $src 'AssemblyInfo.cs') -Raw
+$versionMatch = [regex]::Match($assemblyInfo, 'AssemblyFileVersion\("([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+"\)')
+if (-not $versionMatch.Success) { throw 'Could not read AssemblyFileVersion from AssemblyInfo.cs.' }
+$displayVersion = $versionMatch.Groups[1].Value
+$zipName = "FrameBar-v$displayVersion.zip"
+$outZip = Join-Path $dist $zipName
+Get-ChildItem -LiteralPath $dist -Filter 'FrameBar-v*.zip' -File | ForEach-Object {
+    Remove-Item -LiteralPath $_.FullName -Force
+}
+$packageDir = Join-Path $obj 'package'
+if (Test-Path -LiteralPath $packageDir) { Remove-Item -LiteralPath $packageDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+Copy-Item -LiteralPath $outExe -Destination (Join-Path $packageDir 'FrameBar.exe')
+Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $packageDir 'README.md')
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $packageDir 'LICENSE')
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($packageDir, $outZip,
+    [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+$exeHash = (Get-FileHash -LiteralPath $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$zipHash = (Get-FileHash -LiteralPath $outZip -Algorithm SHA256).Hash.ToLowerInvariant()
+$sumLines = @("$exeHash  FrameBar.exe", "$zipHash  $zipName")
+[System.IO.File]::WriteAllText((Join-Path $root 'SHA256SUMS.txt'),
+    (($sumLines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+"Packed $outZip ($((Get-Item -LiteralPath $outZip).Length) bytes)"
+$sumLines

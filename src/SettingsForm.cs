@@ -32,7 +32,7 @@ namespace FrameBar
         private static readonly Color SidebarNumber = Color.FromArgb(198, 151, 102);
 
         private const int PageCount = 5;
-        private const string VersionLabel = "v1.6.7";
+        private const string VersionLabel = "v1.6.8";
         private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
         private const int WM_NCACTIVATE = 0x0086;
@@ -1462,7 +1462,10 @@ namespace FrameBar
                 CreateParams cp = base.CreateParams;
                 // Keep the resizable/snap/system-menu capabilities of a normal
                 // window while removing its non-client chrome in WM_NCCALCSIZE.
-                cp.Style |= 0x00020000 | 0x00010000 | 0x00040000 | 0x00080000;
+                // WS_CAPTION also matters after the chrome is gone: Windows
+                // uses it to treat the window as a normal framed app when
+                // animating minimize/restore to the taskbar.
+                cp.Style |= 0x00C00000 | 0x00020000 | 0x00010000 | 0x00040000 | 0x00080000;
                 cp.ClassStyle |= 0x00020000;
                 return cp;
             }

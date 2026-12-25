@@ -55,7 +55,21 @@ namespace FrameBar
                     Application.DoEvents();
                     using (var bitmap = new Bitmap(dialog.Width, dialog.Height, PixelFormat.Format32bppArgb))
                     {
-                        dialog.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+                        // The invisible WS_CAPTION enables Windows' native
+                        // taskbar animations. Form.DrawToBitmap otherwise
+                        // paints that style as a native title bar into the
+                        // preview, even though the real client has no chrome.
+                        long style = Native.GetWindowLongPtr(dialog.Handle, Native.GWL_STYLE).ToInt64();
+                        Native.SetWindowLongPtr(dialog.Handle, Native.GWL_STYLE,
+                            new IntPtr(style & ~0x00C00000L));
+                        try
+                        {
+                            dialog.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+                        }
+                        finally
+                        {
+                            Native.SetWindowLongPtr(dialog.Handle, Native.GWL_STYLE, new IntPtr(style));
+                        }
                         if (openThemePicker)
                         {
                             // Form.DrawToBitmap does not observe WinForms z-order
