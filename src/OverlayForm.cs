@@ -118,6 +118,8 @@ namespace FrameBar
         private ToolStripMenuItem _startupItem;
         private ToolStripMenuItem _aboutItem;
         private ToolStripMenuItem _licenseItem;
+        private ToolStripMenuItem _logItem;
+        private ToolStripMenuItem _copyDiagnosticsItem;
         private ToolStripMenuItem _exitItem;
         private Timer _timer;
         private ToolStripDropDown _openMenu;
@@ -135,9 +137,16 @@ namespace FrameBar
 
         private int _targetPid;
         private string _targetName = "";
+        private string _targetDisplay = "";
         private int _candidatePid;
         private string _candidateName = "";
         private int _candidateTicks;
+        private int _diagForegroundPid = -1;
+        private string _diagForegroundVerdict = "";
+        private string _diagLastProblem = "";
+        private bool _diagFirstFrameSeen;
+        private bool _diagNoFrameWarned;
+        private int _diagCaptureStartTick;
         private int _statPid;
         private int _invalidTicks;
         private string _captureProblem = "";
@@ -185,6 +194,12 @@ namespace FrameBar
             BuildTray();
             TraceLog.Write("ctor tray");
             _clock.Start();
+            DiagnosticLog.Info("叠加层初始化：管理员=" + _isAdmin + "，演示=" + _demo +
+                "，位置=" + Bounds + "，DPI缩放=" + _s.ToString("0.##", CultureInfo.InvariantCulture));
+            DiagnosticLog.Info("屏幕：" + DescribeScreens());
+            DiagnosticLog.Info("设置：主题=" + _settings.Theme + "，显示FPS=" + _settings.ShowFps +
+                "，只跟随前台游戏=" + _gameOnly + "，自动单行=" + _autoMini +
+                "，FPS折线=" + _settings.ShowFpsSparkline);
         }
 
         private void InitFonts()
@@ -676,6 +691,20 @@ namespace FrameBar
             RefreshViewportMode();
         }
 
+        private static string DescribeScreens()
+        {
+            var text = new StringBuilder();
+            foreach (Screen screen in Screen.AllScreens)
+            {
+                if (text.Length > 0) text.Append("；");
+                text.Append(screen.DeviceName).Append(' ')
+                    .Append(screen.Bounds.Width).Append('x').Append(screen.Bounds.Height)
+                    .Append(" @ ").Append(screen.Bounds.X).Append(',').Append(screen.Bounds.Y);
+                if (screen.Primary) text.Append(" [主屏]");
+            }
+            return text.ToString();
+        }
+
         private void BuildTray()
         {
             _menu = new ContextMenuStrip();
@@ -706,6 +735,8 @@ namespace FrameBar
             _captureItem = new ToolStripMenuItem("FPS 采集", null, delegate { OnCaptureMenu(); });
             _aboutItem = new ToolStripMenuItem("关于 FrameBar", null, delegate { ShowAbout(); });
             _licenseItem = new ToolStripMenuItem("第三方许可", null, delegate { ShowLicense(); });
+            _logItem = new ToolStripMenuItem("打开诊断日志", null, delegate { OpenDiagnosticLog(); });
+            _copyDiagnosticsItem = new ToolStripMenuItem("复制诊断信息", null, delegate { CopyDiagnostics(); });
             _exitItem = new ToolStripMenuItem("退出 FrameBar（结束进程）", null, delegate { ExitApplication(); });
 
             _menu.Items.Add(_visibilityItem);
@@ -720,6 +751,8 @@ namespace FrameBar
             _menu.Items.Add(_captureItem);
             _menu.Items.Add(_aboutItem);
             _menu.Items.Add(_licenseItem);
+            _menu.Items.Add(_logItem);
+            _menu.Items.Add(_copyDiagnosticsItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_exitItem);
 
@@ -819,6 +852,7 @@ namespace FrameBar
         {
             _exiting = true;
             TraceLog.Write("OnFormClosing");
+            DiagnosticLog.Info("FrameBar 正在关闭；当时目标=" + TargetLogText());
             try { if (_timer != null) _timer.Stop(); } catch { }
             try { if (_glassTimer != null) _glassTimer.Stop(); } catch { }
             try { if (_networkMonitor != null) { _networkMonitor.Dispose(); _networkMonitor = null; } } catch { }
@@ -1104,6 +1138,9 @@ namespace FrameBar
             Cursor = _locked ? Cursors.Default : Cursors.SizeAll;
             RenderLayered();
             UpdateMenuState();
+            DiagnosticLog.Info("应用设置：主题=" + _settings.Theme + "，显示FPS=" + _settings.ShowFps +
+                "，只跟随前台游戏=" + _gameOnly + "，自动单行=" + _autoMini +
+                "，不透明度=" + _settings.Opacity);
 
             if (startupError.Length > 0)
             {
@@ -1142,6 +1179,7 @@ namespace FrameBar
             Hide();
             Cursor = Cursors.Default;
             TraceLog.Write("Overlay hidden; process and tray remain");
+            DiagnosticLog.Info("悬浮窗已隐藏。");
             UpdateMenuState();
         }
 
@@ -1156,6 +1194,7 @@ namespace FrameBar
             UpdateMenuState();
             RenderLayered();
             TraceLog.Write("Overlay shown again");
+            DiagnosticLog.Info("悬浮窗已重新显示。");
         }
 
         private void ToggleOverlayVisibility()
@@ -1247,36 +1286,37 @@ namespace FrameBar
                 _startupItem.Checked = new StartupRegistration().IsEnabled(Application.ExecutablePath);
             }
 
-            if (_demo)
-            {
-                _captureItem.Text = "演示模式 · 模拟数据";
-                _captureItem.Enabled = false;
-            }
-            else if (!_isAdmin)
-            {
-                _captureItem.Text = "以管理员身份重启（启用 FPS）";
-                _captureItem.Enabled = true;
-            }
-            else if (_targetPid == 0)
-            {
-                _captureItem.Text = "FPS 采集 · 等待游戏窗口";
-                _captureItem.Enabled = false;
-            }
-            else if (_captureProblem.Length > 0)
-            {
-                _captureItem.Text = "FPS 采集出错 · 点击重试";
-                _captureItem.Enabled = true;
-            }
-            else
-            {
-                _captureItem.Text = "FPS 采集中 · PresentMon";
-                _captureItem.Enabled = true;
-            }
+            _captureItem.Text = CaptureStatusText(_demo, _isAdmin, _targetPid,
+                _targetDisplay, _targetName, _captureProblem);
+            _captureItem.Enabled = !_demo && (!_isAdmin || _targetPid != 0);
+            _captureItem.ToolTipText = _targetPid != 0
+                ? "进程 " + _targetName + ".exe · PID " + _targetPid
+                : "";
+        }
+
+        /// <summary>
+        /// Tray text for the capture row. Shows the friendly name of the
+        /// window being measured (for example "三角洲行动") so the user can
+        /// tell at a glance whether the right program was picked up.
+        /// </summary>
+        internal static string CaptureStatusText(bool demo, bool isAdmin, int targetPid,
+            string targetDisplay, string targetName, string captureProblem)
+        {
+            if (demo) return "演示模式 · 模拟数据";
+            if (!isAdmin) return "以管理员身份重启（启用 FPS）";
+            if (targetPid == 0) return "FPS 采集 · 等待游戏窗口";
+            string label = !string.IsNullOrEmpty(targetDisplay)
+                ? targetDisplay
+                : (!string.IsNullOrEmpty(targetName) ? targetName : "游戏");
+            if (!string.IsNullOrEmpty(captureProblem))
+                return "FPS 采集出错：" + label + " · 点击重试";
+            return "FPS 采集中：" + label;
         }
 
         private void OnCaptureMenu()
         {
             if (_demo) return;
+            DiagnosticLog.Info("用户点击 FPS 采集菜单项：" + _captureItem.Text);
             if (!_isAdmin)
             {
                 RetryElevated();
@@ -1294,6 +1334,7 @@ namespace FrameBar
             if (problem.Length > 0 || _captureProblem.Length > 0)
             {
                 string detail = _captureProblem.Length > 0 ? _captureProblem : problem;
+                DiagnosticLog.Error("FPS 采集重试仍失败（" + _targetName + "，pid=" + _targetPid + "）：" + detail);
                 MessageBox.Show("FPS 采集没有正常启动：\n\n" + detail +
                     "\n\nFrameBar 会在后台自动重试；也可以切回游戏后再试。",
                     "FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1302,6 +1343,7 @@ namespace FrameBar
 
         private void RetryElevated()
         {
+            DiagnosticLog.Info("正在请求以管理员身份重新启动 FrameBar。");
             try
             {
                 var psi = new ProcessStartInfo(Application.ExecutablePath, "--elevated")
@@ -1311,18 +1353,89 @@ namespace FrameBar
                     WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory
                 };
                 Process.Start(psi);
+                DiagnosticLog.Info("管理员实例已启动，正在退出当前普通权限实例。");
                 _tray.Visible = false;
                 Close();
             }
             catch (System.ComponentModel.Win32Exception ex)
             {
+                DiagnosticLog.Warn("管理员重启用失败（Win32=" + ex.NativeErrorCode + "）：" + ex.Message);
                 if (ex.NativeErrorCode != 1223)
                     MessageBox.Show("无法以管理员身份启动 FrameBar：\n" + ex.Message,
                         "FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             catch (Exception ex)
             {
+                DiagnosticLog.Error("管理员重启用失败：" + ex.Message);
                 MessageBox.Show("无法以管理员身份启动 FrameBar：\n" + ex.Message,
+                    "FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void OpenDiagnosticLog()
+        {
+            string path = DiagnosticLog.FilePath;
+            DiagnosticLog.Info("用户打开诊断日志。");
+            if (string.IsNullOrEmpty(path))
+            {
+                MessageBox.Show("无法确定诊断日志的位置。", "FrameBar",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            try
+            {
+                Process.Start("notepad.exe", "\"" + path + "\"");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("无法打开诊断日志：\n" + path + "\n\n" + ex.Message, "FrameBar",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void CopyDiagnostics()
+        {
+            var text = new StringBuilder();
+            text.AppendLine("FrameBar " + DiagnosticLog.Version + " 诊断信息");
+            text.AppendLine("时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"));
+            text.AppendLine("管理员：" + _isAdmin + "，演示：" + _demo + "，隐藏：" + _hidden);
+            text.AppendLine("目标：" + (_targetPid == 0
+                ? "无"
+                : _targetDisplay + " / " + _targetName + ".exe / PID " + _targetPid));
+            text.AppendLine("采集问题：" + (_captureProblem.Length > 0 ? _captureProblem : "无"));
+            text.AppendLine("PresentMon：" + (_capture != null && _capture.Running ? "运行中" : "未运行"));
+            text.AppendLine("FPS：" + (_lastStat.Valid ? _lastStat.Fps.ToString("0.0") : "无信号"));
+            text.AppendLine("屏幕：" + DescribeScreens());
+            text.AppendLine("日志文件：" + DiagnosticLog.FilePath);
+            text.AppendLine("----- 最近日志 -----");
+            try
+            {
+                string path = DiagnosticLog.FilePath;
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    string log = File.ReadAllText(path, Encoding.UTF8);
+                    const int keep = 12000;
+                    if (log.Length > keep) log = "…" + log.Substring(log.Length - keep);
+                    text.Append(log);
+                }
+                else
+                {
+                    text.AppendLine("（日志文件尚不存在）");
+                }
+            }
+            catch (Exception ex)
+            {
+                text.AppendLine("（读取日志失败：" + ex.Message + "）");
+            }
+            try
+            {
+                Clipboard.SetDataObject(text.ToString(), true, 5, 150);
+                DiagnosticLog.Info("用户复制了诊断信息。");
+                ShowBalloon("诊断信息已复制", "可以直接粘贴发送；日志文件在 " + DiagnosticLog.FilePath);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("复制诊断信息失败：\n" + ex.Message + "\n\n日志文件在：\n" + DiagnosticLog.FilePath,
                     "FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
@@ -1330,7 +1443,7 @@ namespace FrameBar
         private void ShowAbout()
         {
             string msg =
-                "FrameBar 1.6.3\n" +
+                "FrameBar 1.6.4\n" +
                 "单文件、不安装、无遥测的性能悬浮条。\n\n" +
                 "FPS、1% Low 与帧耗时来自 Intel PresentMon 2.6.1（MIT License）。\n" +
                 "CPU、GPU、内存来自 Windows 性能计数器。\n\n" +
@@ -1340,7 +1453,9 @@ namespace FrameBar
                 "托盘双击或 " + (_visibilityHotkeyName.Length > 0 ? _visibilityHotkeyName : "托盘菜单") +
                 " 可重新显示；真正的退出在托盘右键菜单中。\n" +
                 "九套主题（含实时折射的液态玻璃与漫射的磨砂玻璃）、时间、上传/下载速度和 20%–100% 不透明度均可配置；开机自启动使用当前用户登录启动项。\n" +
-                "全屏时悬浮条会自动保持置顶；独占全屏无法被普通窗口覆盖，请使用“无边框窗口”模式。";
+                "全屏时悬浮条会自动保持置顶；独占全屏无法被普通窗口覆盖，请使用“无边框窗口”模式。\n\n" +
+                "托盘右键「打开诊断日志」可查看采集目标、权限与 PresentMon 日志；" +
+                "「复制诊断信息」可连同当前状态一起复制。";
             MessageBox.Show(msg, "关于 FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -1471,6 +1586,15 @@ namespace FrameBar
                 _netSample = _networkMonitor != null ? _networkMonitor.Latest : NetworkSample.Sampling();
                 UpdateForegroundTarget();
                 UpdateRealFps();
+                LogDiagnosticProblemChange();
+                if (_isAdmin && _targetPid != 0 && _capture != null && _capture.Running &&
+                    !_diagFirstFrameSeen && !_diagNoFrameWarned &&
+                    _tickCount - _diagCaptureStartTick >= 20)
+                {
+                    _diagNoFrameWarned = true;
+                    DiagnosticLog.Warn("FPS 采集已运行约 5 秒，仍未收到任何游戏帧：" + TargetLogText());
+                }
+                if (_tickCount % 60 == 0) LogDiagnosticState();
             }
             if (_tickCount % 8 == 0)
                 TraceLog.Write("state cpu=" + _cpu.ToString("0.0") + " gpu=" + _gpu.ToString("0.0") +
@@ -1478,6 +1602,31 @@ namespace FrameBar
                     (_lastStat.Valid ? _lastStat.Fps.ToString("0.0") : "-") + " problem=" + _captureProblem);
             RenderLayered();
             EnsureTopmost();
+        }
+
+        private string TargetLogText()
+        {
+            if (_targetPid == 0) return "无目标";
+            return _targetDisplay + "（" + _targetName + ".exe，pid=" + _targetPid + "）";
+        }
+
+        private void LogDiagnosticProblemChange()
+        {
+            string now = _captureProblem ?? "";
+            if (now == _diagLastProblem) return;
+            if (now.Length > 0)
+                DiagnosticLog.Error("FPS 采集问题（" + TargetLogText() + "）：" + now);
+            else if (_diagLastProblem.Length > 0)
+                DiagnosticLog.Info("FPS 采集问题已清除（" + TargetLogText() + "）。");
+            _diagLastProblem = now;
+        }
+
+        private void LogDiagnosticState()
+        {
+            DiagnosticLog.Info("状态：管理员=" + _isAdmin + "；目标=" + TargetLogText() +
+                "；PresentMon=" + (_capture != null && _capture.Running ? "运行中" : "未运行") +
+                "；FPS=" + (_lastStat.Valid ? _lastStat.Fps.ToString("0.0") : "无信号") +
+                "；问题=" + (_captureProblem.Length > 0 ? _captureProblem : "无"));
         }
 
         /// <summary>
@@ -1629,6 +1778,13 @@ namespace FrameBar
                 _invalidTicks = 0;
                 _history.Add(st.Fps);
                 while (_history.Count > 48) _history.RemoveAt(0);
+                if (!_diagFirstFrameSeen)
+                {
+                    _diagFirstFrameSeen = true;
+                    DiagnosticLog.Info("收到游戏帧：" + TargetLogText() +
+                        "，fps=" + st.Fps.ToString("0.0") + "，帧耗时=" +
+                        st.FrameMs.ToString("0.0") + " ms");
+                }
             }
             else
             {
@@ -1653,17 +1809,21 @@ namespace FrameBar
                 if (!_capture.Start(_helperPath, _targetPid))
                 {
                     _captureProblem = _capture.Error;
+                    DiagnosticLog.Error("FPS 采集启动失败（" + TargetLogText() + "）：" + _captureProblem);
                     if (_retriesLeft > 0) { _retriesLeft--; _retryInTicks = 20; }
                 }
                 else
                 {
                     _captureProblem = "";
                     _retryInTicks = 0;
+                    DiagnosticLog.Info("FPS 采集已启动：" + TargetLogText() +
+                        "，PresentMon=" + _helperPath);
                 }
             }
             catch (Exception ex)
             {
                 _captureProblem = ex.Message;
+                DiagnosticLog.Error("FPS 采集启动异常（" + TargetLogText() + "）：" + ex);
                 if (_retriesLeft > 0) { _retriesLeft--; _retryInTicks = 20; }
             }
             UpdateMenuState();
@@ -1681,20 +1841,42 @@ namespace FrameBar
                 if (hwnd != IntPtr.Zero) Native.GetWindowThreadProcessId(hwnd, out pid);
                 string candidateName = "";
                 bool valid = false;
-                if (pid != 0 && (int)pid != Process.GetCurrentProcess().Id)
+                string verdict;
+                if (pid == 0)
                 {
+                    verdict = "无前台窗口";
+                }
+                else if ((int)pid == Process.GetCurrentProcess().Id)
+                {
+                    verdict = "本程序";
+                }
+                else
+                {
+                    verdict = "无法读取进程信息";
                     try
                     {
                         using (Process p = Process.GetProcessById((int)pid))
                         {
                             candidateName = p.ProcessName.ToLowerInvariant();
-                            if (candidateName.Length > 0 && !IsIgnoredWindowProcess(candidateName) &&
-                                (!_gameOnly || IsGameWindow(p, hwnd, candidateName)))
+                            if (candidateName.Length == 0)
+                                verdict = "无法读取进程名";
+                            else if (IsIgnoredWindowProcess(candidateName))
+                                verdict = "忽略（系统/桌面进程）";
+                            else if (_gameOnly && !IsGameWindow(p, hwnd, candidateName))
+                                verdict = "忽略（未识别为游戏；可关闭“只跟随前台游戏”测试）";
+                            else
+                            {
                                 valid = true;
+                                verdict = "候选游戏";
+                            }
                         }
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        verdict = "读取进程失败（" + ex.GetType().Name + "：" + ex.Message + "）";
+                    }
                 }
+                LogForegroundCandidate((int)pid, candidateName, hwnd, verdict, valid);
 
                 if (!valid || (int)pid == _targetPid)
                 {
@@ -1723,7 +1905,7 @@ namespace FrameBar
                         string nextName = _candidateName;
                         _candidatePid = 0;
                         _candidateTicks = 0;
-                        SwitchTarget(nextPid, nextName);
+                        SwitchTarget(nextPid, nextName, WindowTitle(hwnd));
                     }
                 }
             }
@@ -1738,6 +1920,71 @@ namespace FrameBar
                 catch { }
                 if (!alive) ClearTarget();
             }
+        }
+
+        private void LogForegroundCandidate(int pid, string name, IntPtr hwnd, string verdict, bool valid)
+        {
+            if (pid == _diagForegroundPid && verdict == _diagForegroundVerdict) return;
+            _diagForegroundPid = pid;
+            _diagForegroundVerdict = verdict;
+            var text = new StringBuilder("前台窗口：");
+            if (pid == 0)
+            {
+                text.Append("无");
+            }
+            else
+            {
+                text.Append("pid=").Append(pid)
+                    .Append(" 进程=").Append(name.Length > 0 ? name : "?");
+                if (hwnd != IntPtr.Zero)
+                {
+                    text.Append(" 窗口类=").Append(WindowClass(hwnd));
+                    Native.RECT rect;
+                    if (Native.GetWindowRect(hwnd, out rect))
+                        text.Append(" 窗口=").Append(rect.Right - rect.Left).Append('x')
+                            .Append(rect.Bottom - rect.Top).Append('@')
+                            .Append(rect.Left).Append(',').Append(rect.Top);
+                    try
+                    {
+                        Screen screen = Screen.FromHandle(hwnd);
+                        text.Append(" 屏幕=").Append(screen.DeviceName).Append(' ')
+                            .Append(screen.Bounds.Width).Append('x').Append(screen.Bounds.Height);
+                    }
+                    catch { }
+                }
+            }
+            text.Append(" → ").Append(verdict);
+            if (valid)
+            {
+                string title = WindowTitle(hwnd);
+                if (title.Length > 0) text.Append(" 标题=\"").Append(title).Append('"');
+            }
+            DiagnosticLog.Info(text.ToString());
+        }
+
+        private static string WindowClass(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return "";
+            try
+            {
+                var buffer = new StringBuilder(256);
+                if (Native.GetClassName(hwnd, buffer, buffer.Capacity) > 0) return buffer.ToString();
+            }
+            catch { }
+            return "";
+        }
+
+        private static string WindowTitle(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return "";
+            try
+            {
+                var buffer = new StringBuilder(512);
+                if (Native.GetWindowText(hwnd, buffer, buffer.Capacity) > 0)
+                    return buffer.ToString().Trim();
+            }
+            catch { }
+            return "";
         }
 
         private static bool IsIgnoredWindowProcess(string name)
@@ -1868,18 +2115,28 @@ namespace FrameBar
                 width >= screen.Width * 0.85 && height >= screen.Height * 0.85;
         }
 
-        private void SwitchTarget(int pid, string name)
+        private void SwitchTarget(int pid, string name, string windowTitle)
         {
+            string previous = _targetPid != 0 ? TargetLogText() : "";
             if (_capture != null) _capture.Stop();
             if (_targetPid != 0) _frames.Reset(_targetPid);
             _targetPid = pid;
             _targetName = name;
+            _targetDisplay = ResolveTargetDisplayName(pid, windowTitle, name);
             _candidatePid = 0;
             _candidateTicks = 0;
             _invalidTicks = 0;
             _captureProblem = "";
             _retriesLeft = 3;
             _retryInTicks = 0;
+            _diagLastProblem = "";
+            _diagFirstFrameSeen = false;
+            _diagNoFrameWarned = false;
+            _diagCaptureStartTick = _tickCount;
+            DiagnosticLog.Info("目标切换：" + TargetLogText() +
+                (previous.Length > 0 ? "，原目标=" + previous : ""));
+            if (!_demo && !_isAdmin)
+                DiagnosticLog.Warn("当前不是管理员，无法为 " + TargetLogText() + " 启动 FPS 采集。");
             if (!_demo && _isAdmin) StartCaptureForTarget();
             UpdateMenuState();
         }
@@ -1887,10 +2144,12 @@ namespace FrameBar
         private void ClearTarget()
         {
             if (_targetPid == 0) return;
+            string oldTarget = TargetLogText();
             if (_capture != null) _capture.Stop();
             _frames.Reset(_targetPid);
             _targetPid = 0;
             _targetName = "";
+            _targetDisplay = "";
             _candidatePid = 0;
             _candidateTicks = 0;
             _statPid = 0;
@@ -1898,7 +2157,47 @@ namespace FrameBar
             _lastStat = new FrameStat();
             _invalidTicks = 0;
             _captureProblem = "";
+            _diagLastProblem = "";
+            _diagFirstFrameSeen = false;
+            _diagNoFrameWarned = false;
+            DiagnosticLog.Info("已清除采集目标：" + oldTarget);
             UpdateMenuState();
+        }
+
+        /// <summary>
+        /// Human-friendly name for the measured window. Prefer the actual
+        /// window title (for example "三角洲行动"), then the executable's
+        /// description, and fall back to its process name.
+        /// </summary>
+        internal static string ResolveTargetDisplayName(int pid, string windowTitle, string processName)
+        {
+            string title = (windowTitle ?? "").Trim();
+            if (title.Length > 0) return ClipLabel(title);
+
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    string path = "";
+                    try { path = p.MainModule.FileName; } catch { }
+                    if (path.Length > 0)
+                    {
+                        FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
+                        string description = (info.FileDescription ?? "").Trim();
+                        if (description.Length == 0) description = (info.ProductName ?? "").Trim();
+                        if (description.Length > 0) return ClipLabel(description);
+                    }
+                }
+            }
+            catch { }
+            return processName;
+        }
+
+        private static string ClipLabel(string value)
+        {
+            value = (value ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+            if (value.Length <= 28) return value;
+            return value.Substring(0, 27) + "…";
         }
 
         private string PlaceholderText()

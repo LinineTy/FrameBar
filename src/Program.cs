@@ -23,6 +23,11 @@ namespace FrameBar
             try { SetProcessDPIAware(); } catch { }
 
             bool isAdmin = IsAdministrator();
+            DiagnosticLog.Info("FrameBar " + DiagnosticLog.Version + " 启动：管理员=" + isAdmin +
+                "，演示=" + opts.Demo + "，开机自启动=" + opts.AutoStart +
+                "，参数=" + (args.Length > 0 ? string.Join(" ", args) : "(无)") +
+                "，OS=" + Environment.OSVersion.VersionString);
+            DiagnosticLog.Info("诊断日志：" + DiagnosticLog.FilePath);
 
             // FPS is measured with an ETW trace. FPS capture therefore needs
             // elevation, while CPU / GPU / RAM work fine at normal privilege.
@@ -39,17 +44,21 @@ namespace FrameBar
                         Verb = "runas",
                         WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory
                     };
+                    DiagnosticLog.Info("正在请求管理员权限重新启动。");
                     Process.Start(psi);
                     return;
                 }
-                catch (System.ComponentModel.Win32Exception)
+                catch (System.ComponentModel.Win32Exception ex)
                 {
                     // UAC was cancelled or elevation is unavailable. Continue
                     // with the system metrics; FPS can be enabled from the tray.
+                    DiagnosticLog.Warn("未获得管理员权限（Win32=" + ex.NativeErrorCode +
+                        "），继续以普通权限运行；FPS 不可用。");
                 }
-                catch
+                catch (Exception ex)
                 {
                     // Keep the overlay usable even if the shell launch failed.
+                    DiagnosticLog.Warn("无法启动管理员实例：" + ex.Message + "；继续以普通权限运行；FPS 不可用。");
                 }
             }
 
@@ -80,6 +89,7 @@ namespace FrameBar
 
             if (!createdNew && !opts.Preview)
             {
+                DiagnosticLog.Info("已有 FrameBar 实例在运行，本次启动退出。");
                 if (opts.AutoStart) return;
                 MessageBox.Show(
                     "FrameBar 已经在运行。\n\n右下角托盘图标右键可以操作它。",
@@ -95,6 +105,7 @@ namespace FrameBar
                 Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e)
                 {
                     TraceLog.Write("THREAD EXCEPTION " + e.Exception);
+                    DiagnosticLog.Error("未处理的界面异常：" + e.Exception);
                     MessageBox.Show("FrameBar 遇到一个错误：\n\n" + e.Exception.Message,
                         "FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 };
@@ -109,10 +120,12 @@ namespace FrameBar
                 TraceLog.Write("before Application.Run");
                 Application.Run(overlay);
                 TraceLog.Write("after Application.Run");
+                DiagnosticLog.Info("FrameBar 已退出。");
             }
             catch (Exception ex)
             {
                 TraceLog.Write("FATAL " + ex.ToString());
+                DiagnosticLog.Error("致命错误：" + ex);
                 throw;
             }
             finally

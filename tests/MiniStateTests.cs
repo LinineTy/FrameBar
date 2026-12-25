@@ -1045,6 +1045,51 @@ static class MiniStateTests
         }
     }
 
+    static void TestDiagnostics()
+    {
+        string oldLog = Environment.GetEnvironmentVariable("FRAMEBAR_LOG");
+        string temp = Path.Combine(Path.GetTempPath(), "framebar-diag-test-" + Guid.NewGuid().ToString("N") + ".log");
+        string oldTemp = temp + ".old";
+        try
+        {
+            Environment.SetEnvironmentVariable("FRAMEBAR_LOG", temp);
+            DiagnosticLog.Info("diagnostic-probe-line");
+            string first = File.Exists(temp) ? File.ReadAllText(temp) : "";
+            Check(first.Contains("[INFO]") && first.Contains("diagnostic-probe-line") &&
+                first.Contains("[" + DateTime.Now.Year + "-"),
+                "diagnostic log writes timestamped, levelled lines to the configured file");
+
+            File.WriteAllBytes(temp, new byte[DiagnosticLog.MaxBytes]);
+            DiagnosticLog.Warn("diagnostic-after-rotation");
+            string rotated = File.Exists(temp) ? File.ReadAllText(temp) : "";
+            Check(File.Exists(oldTemp) && rotated.Contains("diagnostic-after-rotation") && rotated.Contains("[WARN]"),
+                "diagnostic log rotates its previous file to .old instead of growing without bound");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("FRAMEBAR_LOG", oldLog);
+            try { File.Delete(temp); File.Delete(oldTemp); } catch { }
+        }
+
+        string resolved = OverlayForm.ResolveTargetDisplayName(
+            Process.GetCurrentProcess().Id, "三角洲行动", "deltaforceclient-win64-shipping");
+        Check(resolved == "三角洲行动", "the target's window title gives the friendly capture name");
+        string fallback = OverlayForm.ResolveTargetDisplayName(-1, "", "fallbackproc");
+        Check(fallback == "fallbackproc", "target name falls back to the process name when no title exists");
+
+        string running = OverlayForm.CaptureStatusText(false, true, 4321, "三角洲行动",
+            "deltaforceclient-win64-shipping", "");
+        Check(running == "FPS 采集中：三角洲行动", "tray capture row names the measured game (" + running + ")");
+        string failing = OverlayForm.CaptureStatusText(false, true, 4321, "三角洲行动",
+            "deltaforceclient-win64-shipping", "Access is denied");
+        Check(failing.Contains("三角洲行动") && failing.Contains("出错"),
+            "capture error row still names the target (" + failing + ")");
+        Check(OverlayForm.CaptureStatusText(false, true, 0, "", "", "").Contains("等待游戏窗口"),
+            "no target still reads as waiting for a game window");
+        Check(OverlayForm.CaptureStatusText(false, false, 4321, "三角洲行动", "x", "").Contains("管理员"),
+            "non-admin row keeps the elevation prompt");
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -1060,6 +1105,7 @@ static class MiniStateTests
         if (only.Length == 0 || only == "fps") TestFpsSmoothing();
         if (only.Length == 0 || only == "exit") TestHideRestoreAndTrayExitFlow();
         if (only.Length == 0 || only == "topmost") TestTopmostMaintenance();
+        if (only.Length == 0 || only == "diagnostics") TestDiagnostics();
 
         Console.WriteLine(failed == 0 ? "ALL MINI STATE TESTS PASSED" : failed + " MINI STATE TEST(S) FAILED");
         Environment.ExitCode = failed;

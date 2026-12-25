@@ -21,6 +21,8 @@ namespace FrameBar
         private int _msIndex = 9;
         private int _droppedIndex = 6;
         private string _error = "";
+        private bool _loggedFirstFrame;
+        private string _lastLoggedStderr = "";
 
         public Action<int, float> FrameArrived;
 
@@ -58,6 +60,8 @@ namespace FrameBar
                 _pidIndex = 1;
                 _msIndex = 9;
                 _droppedIndex = 6;
+                _loggedFirstFrame = false;
+                _lastLoggedStderr = "";
             }
 
             string args = "--process_id " + pid.ToString(CultureInfo.InvariantCulture) +
@@ -65,6 +69,8 @@ namespace FrameBar
                 " --output_stdout --no_console_stats --v1_metrics" +
                 " --no_track_gpu --no_track_input --exclude_dropped" +
                 " --terminate_on_proc_exit";
+            DiagnosticLog.Info("PresentMon 启动：pid=" + pid + "，helper=" + helperPath);
+            DiagnosticLog.Info("PresentMon 参数：" + args);
 
             var psi = new ProcessStartInfo(helperPath, args)
             {
@@ -96,6 +102,7 @@ namespace FrameBar
                     _running = false;
                     if (_error.Length == 0)
                         _error = "FPS 采集进程已退出。";
+                    DiagnosticLog.Warn("PresentMon 已退出：pid=" + pid + "，" + _error);
                 }
             };
 
@@ -121,6 +128,7 @@ namespace FrameBar
             catch (Exception ex)
             {
                 SetError("无法启动 FPS 采集：" + ex.Message);
+                DiagnosticLog.Error("无法启动 PresentMon：" + ex);
                 try { process.Dispose(); } catch { }
                 return false;
             }
@@ -136,6 +144,21 @@ namespace FrameBar
             string trimmed = line.Trim();
             if (trimmed.Length == 0) return;
             string lower = trimmed.ToLowerInvariant();
+            bool first = false;
+            lock (_gate)
+            {
+                if (generation != _generation) return;
+                if (trimmed != _lastLoggedStderr)
+                {
+                    _lastLoggedStderr = trimmed;
+                    first = true;
+                }
+            }
+            if (first)
+            {
+                string shown = trimmed.Length > 260 ? trimmed.Substring(0, 260) : trimmed;
+                DiagnosticLog.Warn("PresentMon 输出：" + shown);
+            }
             if (lower.StartsWith("warning:")) return;
             if (lower.Contains("error") || lower.Contains("failed") || lower.Contains("denied"))
             {
@@ -176,6 +199,7 @@ namespace FrameBar
                     _msIndex = foundMs;
                     _droppedIndex = foundDropped;
                     _hasHeader = true;
+                    DiagnosticLog.Info("PresentMon 表头已解析：pid列=" + foundPid + "，帧间隔列=" + foundMs);
                     return;
                 }
                 if (line.Length == 0) return;
@@ -200,6 +224,12 @@ namespace FrameBar
             if (!float.TryParse(fields[msIndex], NumberStyles.Float, CultureInfo.InvariantCulture, out frameMs))
                 return;
             if (frameMs <= 0f || frameMs > 5000f) return;
+            if (!_loggedFirstFrame)
+            {
+                _loggedFirstFrame = true;
+                DiagnosticLog.Info("PresentMon 收到第一帧：pid=" + rowPid + "，帧间隔=" +
+                    frameMs.ToString("0.###", CultureInfo.InvariantCulture) + " ms");
+            }
             Action<int, float> handler = FrameArrived;
             if (handler != null) handler(rowPid, frameMs);
         }

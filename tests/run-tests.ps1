@@ -4,6 +4,7 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $obj = Join-Path $root 'obj'
 New-Item -ItemType Directory -Force -Path $obj | Out-Null
+$env:FRAMEBAR_LOG = Join-Path $obj 'test-diagnostics.log'
 $gz = Join-Path $obj 'presentmon.exe.gz'
 $exe = Join-Path $root 'dist\FrameBar.exe'
 
@@ -16,7 +17,8 @@ $parserOut = Join-Path $obj 'ParserTests.exe'
 & $csc /nologo "/out:$parserOut" /r:System.dll /r:System.Core.dll `
     (Join-Path $root 'tests\ParserTests.cs') `
     (Join-Path $root 'src\FrameStore.cs') `
-    (Join-Path $root 'src\PresentMonCapture.cs')
+    (Join-Path $root 'src\PresentMonCapture.cs') `
+    (Join-Path $root 'src\DiagnosticLog.cs')
 if ($LASTEXITCODE -ne 0) { throw 'parser test build failed' }
 & $parserOut
 if ($LASTEXITCODE -ne 0) { throw 'parser tests failed' }
