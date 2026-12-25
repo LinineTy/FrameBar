@@ -60,7 +60,7 @@ namespace FrameBar
             float radius = Math.Min(surface.Height * 0.36f, 15f * _scale);
             using (GraphicsPath clip = Rounded(surface, radius))
             {
-                if (GlassRenderer.IsGlassFinish(t.Finish))
+                if (t.RequiresBackdrop)
                 {
                     // Run the same backdrop optics as the live overlay on a
                     // compact synthetic light scene. The picker preview

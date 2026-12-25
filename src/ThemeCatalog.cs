@@ -48,7 +48,13 @@ namespace FrameBar
         public int HairlineAlpha;
         public int BorderAlpha;
         public int ShadowAlpha;
-        public bool RequiresBackdrop;
+        // Derived rather than separately maintained: the preview, settings
+        // swatches and live overlay must all agree on which finishes sample
+        // the desktop.
+        public bool RequiresBackdrop
+        {
+            get { return GlassRenderer.IsGlassFinish(Finish); }
+        }
     }
 
     internal static class ThemeCatalog
@@ -254,7 +260,6 @@ namespace FrameBar
                 Name = "液态玻璃",
                 Blurb = "澄透水蓝、弧面折射与流银高光",
                 Finish = ThemeFinish.LiquidGlass,
-                RequiresBackdrop = true,
                 BackgroundTop = Color.FromArgb(18, 31, 54),
                 BackgroundBottom = Color.FromArgb(7, 16, 32),
                 Ink = Color.FromArgb(244, 251, 255),
@@ -282,7 +287,6 @@ namespace FrameBar
                 Name = "磨砂玻璃",
                 Blurb = "冰雾乳白、细砂漫射与霜边高光",
                 Finish = ThemeFinish.FrostedGlass,
-                RequiresBackdrop = true,
                 IsLight = true,
                 BackgroundTop = Color.FromArgb(239, 246, 252),
                 BackgroundBottom = Color.FromArgb(211, 227, 241),

@@ -5,6 +5,6 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyDescription("A single-file, always-on-top performance strip for Windows.")]
 [assembly: AssemblyCompany("FrameBar")]
 [assembly: AssemblyProduct("FrameBar")]
-[assembly: AssemblyVersion("1.6.4.0")]
-[assembly: AssemblyFileVersion("1.6.4.0")]
+[assembly: AssemblyVersion("1.6.5.0")]
+[assembly: AssemblyFileVersion("1.6.5.0")]
 [assembly: ComVisible(false)]

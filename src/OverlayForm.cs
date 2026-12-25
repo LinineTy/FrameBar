@@ -66,6 +66,7 @@ namespace FrameBar
         private float _fullW;
         private bool _exiting;
         private bool _hidden;
+        private bool _settingsOpen;
         private bool _visibilityHotkeyRegistered;
         private string _visibilityHotkeyName = "";
 
@@ -96,6 +97,8 @@ namespace FrameBar
         private Bitmap _staticLayer;
         private bool _staticMini;
         private bool _staticLocked;
+        private Bitmap _frameBitmap;
+        private byte[] _framePixels;
         private Bitmap _glassSurface;
         private Timer _glassTimer;
         private bool _renderingPreview;
@@ -660,6 +663,40 @@ namespace FrameBar
             finally { bmp.UnlockBits(data); }
         }
 
+        /// <summary>
+        /// Applies the configured opacity and premultiplies RGB in one pass.
+        /// UpdateLayeredWindow expects premultiplied alpha; folding both steps
+        /// here avoids locking and rewriting the whole frame twice.
+        /// </summary>
+        internal static void ApplyOpacityAndPremultiply(byte[] pixels, int stride, int width, int height, int opacity)
+        {
+            int percent = Math.Max(AppSettings.MinOpacity, Math.Min(AppSettings.MaxOpacity, opacity));
+            for (int y = 0; y < height; y++)
+            {
+                int row = y * stride;
+                for (int x = 0; x < width; x++)
+                {
+                    int i = row + x * 4;
+                    int a = pixels[i + 3];
+                    int faded = a == 0 ? 0 : (a * percent + 50) / 100;
+                    if (faded == 0)
+                    {
+                        pixels[i] = 0;
+                        pixels[i + 1] = 0;
+                        pixels[i + 2] = 0;
+                        pixels[i + 3] = 0;
+                    }
+                    else
+                    {
+                        pixels[i] = (byte)(pixels[i] * faded / 255);
+                        pixels[i + 1] = (byte)(pixels[i + 1] * faded / 255);
+                        pixels[i + 2] = (byte)(pixels[i + 2] * faded / 255);
+                        pixels[i + 3] = (byte)faded;
+                    }
+                }
+            }
+        }
+
         private void ApplyInitialGeometry()
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -877,6 +914,8 @@ namespace FrameBar
                 try { if (_timer != null) _timer.Dispose(); } catch { }
                 try { if (_glassTimer != null) { _glassTimer.Dispose(); _glassTimer = null; } } catch { }
                 try { if (_menu != null) _menu.Dispose(); } catch { }
+                try { if (_frameBitmap != null) { _frameBitmap.Dispose(); _frameBitmap = null; } } catch { }
+                _framePixels = null;
                 DisposeGlassSurface();
             }
             catch { }
@@ -978,8 +1017,8 @@ namespace FrameBar
         private bool EnsureTopmost()
         {
             if (!IsHandleCreated || !Visible || _hidden || _exiting) return false;
-            // Never fight our own tray menu or a drag gesture.
-            if (_openMenu != null || _dragging) return false;
+            // Never fight our own tray menu, a drag gesture or the settings window.
+            if (_openMenu != null || _dragging || _settingsOpen) return false;
 
             long ex = Native.GetWindowLongPtr(Handle, Native.GWL_EXSTYLE).ToInt64();
             bool lostFlag = (ex & Native.WS_EX_TOPMOST) == 0;
@@ -1088,18 +1127,36 @@ namespace FrameBar
             if (_exiting) return;
             StartupRegistration registration = _demo ? null : new StartupRegistration();
             bool startupEnabled = registration != null && registration.IsEnabled(Application.ExecutablePath);
-            using (var dialog = new SettingsForm(_settings, _s, startupEnabled, !_demo))
+            AppSettings next = null;
+            bool startupAtLogon = false;
+            _settingsOpen = true;
+            // The overlay is topmost. While an ordinary settings window is open,
+            // let that window and the rest of the desktop appear above the bar
+            // instead of covering the controls the user is trying to click.
+            TopMost = false;
+            try
             {
-                // Do not own the dialog to the topmost overlay: Windows puts
-                // owned windows in the owner's topmost band, which would make
-                // a settings window that is meant to be ordinary stay above
-                // every other application.
-                DialogResult result = dialog.ShowDialog();
-                if (result != DialogResult.OK) return;
-                AppSettings next = dialog.Result;
-                bool startupAtLogon = dialog.StartupAtLogon;
-                ApplySettings(next, startupAtLogon, registration);
+                using (var dialog = new SettingsForm(_settings, _s, startupEnabled, !_demo))
+                {
+                    // Do not own the dialog to the topmost overlay: Windows puts
+                    // owned windows in the owner's topmost band, which would make
+                    // a settings window that is meant to be ordinary stay above
+                    // every other application.
+                    DialogResult result = dialog.ShowDialog();
+                    if (result == DialogResult.OK)
+                    {
+                        next = dialog.Result;
+                        startupAtLogon = dialog.StartupAtLogon;
+                    }
+                }
             }
+            finally
+            {
+                _settingsOpen = false;
+                TopMost = true;
+                EnsureTopmost();
+            }
+            if (next != null) ApplySettings(next, startupAtLogon, registration);
         }
 
         /// <summary>Applies a validated settings copy and repaints immediately.</summary>
@@ -1443,7 +1500,7 @@ namespace FrameBar
         private void ShowAbout()
         {
             string msg =
-                "FrameBar 1.6.4\n" +
+                "FrameBar 1.6.5\n" +
                 "单文件、不安装、无遥测的性能悬浮条。\n\n" +
                 "FPS、1% Low 与帧耗时来自 Intel PresentMon 2.6.1（MIT License）。\n" +
                 "CPU、GPU、内存来自 Windows 性能计数器。\n\n" +
@@ -1596,11 +1653,15 @@ namespace FrameBar
                 }
                 if (_tickCount % 60 == 0) LogDiagnosticState();
             }
-            if (_tickCount % 8 == 0)
+            if (TraceLog.Enabled && _tickCount % 8 == 0)
                 TraceLog.Write("state cpu=" + _cpu.ToString("0.0") + " gpu=" + _gpu.ToString("0.0") +
                     " ram=" + _ram.ToString("0.0") + " target=" + _targetName + " fps=" +
                     (_lastStat.Valid ? _lastStat.Fps.ToString("0.0") : "-") + " problem=" + _captureProblem);
-            RenderLayered();
+            // Glass themes repaint from the 66 ms timer. A second full render on
+            // every sampling tick does the same work again (including a desktop
+            // capture); let the faster timer own painting while it is running.
+            if (_glassTimer == null || !_glassTimer.Enabled)
+                RenderLayered();
             EnsureTopmost();
         }
 
@@ -1804,8 +1865,11 @@ namespace FrameBar
             if (_demo || !_isAdmin || _targetPid == 0 || _capture == null) return;
             try
             {
-                if (_helperPath == null || !File.Exists(_helperPath))
-                    _helperPath = HelperLoader.EnsureExtracted();
+                // EnsureExtracted hashes the helper and hardens its directory.
+                // Re-run it for every capture start (not just once per process)
+                // so the documented "verified on every load" behaviour holds
+                // even if the helper file changes while FrameBar is running.
+                _helperPath = HelperLoader.EnsureExtracted();
                 if (!_capture.Start(_helperPath, _targetPid))
                 {
                     _captureProblem = _capture.Error;
@@ -3227,7 +3291,8 @@ namespace FrameBar
         private void RenderLayered()
         {
             if (!IsHandleCreated || IsDisposed || !Visible) return;
-            TraceLog.Write("RenderLayered enter " + Width + "x" + Height + " visible=" + Visible);
+            if (TraceLog.Enabled)
+                TraceLog.Write("RenderLayered enter " + Width + "x" + Height + " visible=" + Visible);
             int w = Width;
             int h = Height;
             if (w <= 0 || h <= 0) return;
@@ -3241,14 +3306,17 @@ namespace FrameBar
                     // RebuildStaticLayer's glass branch is in-place.
                     RebuildStaticLayer();
                 }
-                using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+                if (_frameBitmap == null || _frameBitmap.Width != w || _frameBitmap.Height != h)
                 {
-                    using (Graphics g = Graphics.FromImage(bmp)) DrawLayered(g);
-                    FadeLayer(bmp);
-                    TraceLog.Write("RenderLayered drawn");
-                    PushLayeredBitmap(bmp);
-                    TraceLog.Write("RenderLayered pushed");
+                    if (_frameBitmap != null) { try { _frameBitmap.Dispose(); } catch { } }
+                    _frameBitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
                 }
+                using (Graphics g = Graphics.FromImage(_frameBitmap)) DrawLayered(g);
+                if (TraceLog.Enabled) TraceLog.Write("RenderLayered drawn");
+                // Opacity is folded into the premultiply pass in PushLayeredBitmap,
+                // so the frame is no longer locked and rewritten a second time.
+                PushLayeredBitmap(_frameBitmap, _settings.Opacity);
+                if (TraceLog.Enabled) TraceLog.Write("RenderLayered pushed");
             }
             catch (Exception ex)
             {
@@ -3257,46 +3325,29 @@ namespace FrameBar
             }
         }
 
-        private void PushLayeredBitmap(Bitmap bmp)
+        private void PushLayeredBitmap(Bitmap bmp, int opacity)
         {
             int w = bmp.Width;
             int h = bmp.Height;
             BitmapData data = bmp.LockBits(new Rectangle(0, 0, w, h),
                 ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             byte[] pixels;
+            int length;
+            int stride;
             try
             {
-                int stride = data.Stride;
-                int length = stride * h;
-                pixels = new byte[length];
+                stride = data.Stride;
+                length = stride * h;
+                if (_framePixels == null || _framePixels.Length < length)
+                    _framePixels = new byte[length];
+                pixels = _framePixels;
                 Marshal.Copy(data.Scan0, pixels, 0, length);
-                for (int y = 0; y < h; y++)
-                {
-                    int row = y * stride;
-                    for (int x = 0; x < w; x++)
-                    {
-                        int i = row + x * 4;
-                        int a = pixels[i + 3];
-                        if (a == 255) continue;
-                        if (a == 0)
-                        {
-                            pixels[i] = 0;
-                            pixels[i + 1] = 0;
-                            pixels[i + 2] = 0;
-                        }
-                        else
-                        {
-                            pixels[i] = (byte)(pixels[i] * a / 255);
-                            pixels[i + 1] = (byte)(pixels[i + 1] * a / 255);
-                            pixels[i + 2] = (byte)(pixels[i + 2] * a / 255);
-                        }
-                    }
-                }
             }
             finally
             {
                 bmp.UnlockBits(data);
             }
+            ApplyOpacityAndPremultiply(pixels, stride, w, h, opacity);
 
             var bmi = new BITMAPINFO();
             bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
@@ -3318,7 +3369,7 @@ namespace FrameBar
             }
             try
             {
-                Marshal.Copy(pixels, 0, bits, pixels.Length);
+                Marshal.Copy(pixels, 0, bits, length);
                 IntPtr old = SelectObject(memDc, hBitmap);
                 var dst = new POINT { x = Left, y = Top };
                 var size = new SIZE { cx = w, cy = h };

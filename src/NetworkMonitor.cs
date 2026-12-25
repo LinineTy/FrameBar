@@ -79,6 +79,7 @@ namespace FrameBar
         private readonly int _intervalMs;
         private readonly Func<NetworkCounters> _reader;
         private volatile bool _stopping;
+        private bool _wakeDisposed;
         private volatile NetworkSample _sample = NetworkSample.Sampling();
 
         public NetworkSample Latest { get { return _sample; } }
@@ -193,9 +194,23 @@ namespace FrameBar
 
         public void Dispose()
         {
+            if (_wakeDisposed) return;
             _stopping = true;
             _wake.Set();
-            try { if (_thread.IsAlive && Thread.CurrentThread != _thread) _thread.Join(1000); } catch { }
+            bool exited = false;
+            try
+            {
+                if (Thread.CurrentThread == _thread) return;
+                if (_thread.IsAlive) _thread.Join(1000);
+                exited = !_thread.IsAlive;
+            }
+            catch { }
+            // Only close the wait handle once the worker can no longer use it.
+            if (exited)
+            {
+                _wakeDisposed = true;
+                try { _wake.Dispose(); } catch { }
+            }
         }
     }
 }

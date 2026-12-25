@@ -29,6 +29,21 @@ namespace FrameBar
                 "，OS=" + Environment.OSVersion.VersionString);
             DiagnosticLog.Info("诊断日志：" + DiagnosticLog.FilePath);
 
+            // Check for an existing instance before asking for elevation. A
+            // second double-click must not show a UAC prompt or wait four
+            // seconds just to report that FrameBar is already running.
+            // --elevated is the hand-off child of RetryElevated and therefore
+            // intentionally starts while its parent still holds the mutex.
+            if (!opts.Elevated && !opts.Preview && AnotherInstanceExists())
+            {
+                DiagnosticLog.Info("已有 FrameBar 实例在运行，本次启动退出。");
+                if (opts.AutoStart) return;
+                MessageBox.Show(
+                    "FrameBar 已经在运行。\n\n右下角托盘图标右键可以操作它。",
+                    "FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             // FPS is measured with an ETW trace. FPS capture therefore needs
             // elevation, while CPU / GPU / RAM work fine at normal privilege.
             // A logon entry must not show a UAC prompt at every sign-in. Startup
@@ -81,6 +96,20 @@ namespace FrameBar
                     catch (AbandonedMutexException)
                     {
                         createdNew = true;
+                        try { mutex = Mutex.OpenExisting(MutexName); } catch { }
+                        break;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // An instance owned by another Windows account can have
+                        // a DACL this user cannot open. Treat it as "already in
+                        // use" instead of crashing before any message can show.
+                        createdNew = false;
+                        break;
+                    }
+                    catch (System.IO.IOException)
+                    {
+                        createdNew = false;
                         break;
                     }
                     if (i + 1 < attempts) Thread.Sleep(100);
@@ -149,6 +178,17 @@ namespace FrameBar
             {
                 return false;
             }
+        }
+
+        private static bool AnotherInstanceExists()
+        {
+            try
+            {
+                using (Mutex existing = Mutex.OpenExisting(MutexName)) return true;
+            }
+            catch (WaitHandleCannotBeOpenedException) { return false; }
+            catch (UnauthorizedAccessException) { return true; }
+            catch (System.IO.IOException) { return true; }
         }
     }
 }

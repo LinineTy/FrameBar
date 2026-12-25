@@ -317,7 +317,11 @@ namespace FrameBar
 
         protected override bool IsInputKey(Keys keyData)
         {
-            if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Left || keyData == Keys.Right) return true;
+            // Enter would otherwise be treated as a dialog key and press the
+            // form's AcceptButton (OK and close) before OnKeyDown gets a chance
+            // to switch pages. Space is handled here for the same reason.
+            if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Left || keyData == Keys.Right ||
+                keyData == Keys.Enter || keyData == Keys.Space) return true;
             return base.IsInputKey(keyData);
         }
 

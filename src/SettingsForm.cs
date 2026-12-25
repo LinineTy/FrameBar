@@ -31,7 +31,7 @@ namespace FrameBar
         private static readonly Color SidebarNumber = Color.FromArgb(198, 151, 102);
 
         private const int PageCount = 5;
-        private const string VersionLabel = "v1.6.4";
+        private const string VersionLabel = "v1.6.5";
         private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
         private const int WM_NCACTIVATE = 0x0086;
@@ -145,6 +145,7 @@ namespace FrameBar
         private Label _networkFoot;
         private Panel _networkRule;
         private NumericUpDown _intervalSeconds;
+        private int _initialIntervalSeconds;
 
         private CheckBox _startup;
         private Label _startupNote;
@@ -533,6 +534,7 @@ namespace FrameBar
                 AppSettings.MaxNetIntervalMs / 1000,
                 Math.Max(1, Math.Min(AppSettings.MaxNetIntervalMs / 1000,
                     (_working.NetIntervalMs + 500) / 1000)));
+            _initialIntervalSeconds = (int)_intervalSeconds.Value;
             _networkUnit = MakeBodyLabel(page, "秒", _font, Ink);
             _networkRange = MakeBodyLabel(page, "可调范围 1–10", _captionFont, Muted);
             _networkRule = MakeRule(page, 0, 0, 10);
@@ -691,8 +693,18 @@ namespace FrameBar
 
         private void LayoutPages()
         {
+            // Re-laying out controls that live inside an AutoScroll panel while
+            // it is scrolled would interpret the absolute positions below as
+            // viewport coordinates, adding the current scroll offset every
+            // time the window is resized. Park every page at the top while
+            // positions are assigned, then restore the user's scroll position.
+            Point[] scrollOffsets = SuspendPageScroll();
             int usableW = _pages[0].ClientSize.Width - _pad * 2;
-            if (usableW < Px(220)) return;
+            if (usableW < Px(220))
+            {
+                RestorePageScroll(scrollOffsets);
+                return;
+            }
 
             // 01 — Theme.
             PagePanel themePage = _pages[0];
@@ -800,6 +812,34 @@ namespace FrameBar
             _startupNote.Location = new Point(_pad, startupY);
             _startupNote.Size = new Size(usableW, Math.Max(Px(24), startupHeight));
             startupPage.AutoScrollMinSize = new Size(0, _startupNote.Bottom + Px(28));
+            RestorePageScroll(scrollOffsets);
+        }
+
+        private Point[] SuspendPageScroll()
+        {
+            var offsets = new Point[_pages.Length];
+            for (int i = 0; i < _pages.Length; i++)
+            {
+                PagePanel page = _pages[i];
+                if (page == null) continue;
+                Point position = page.AutoScrollPosition;
+                offsets[i] = new Point(-position.X, -position.Y);
+                if (position.X != 0 || position.Y != 0)
+                    page.AutoScrollPosition = Point.Empty;
+            }
+            return offsets;
+        }
+
+        private void RestorePageScroll(Point[] offsets)
+        {
+            if (offsets == null) return;
+            for (int i = 0; i < _pages.Length && i < offsets.Length; i++)
+            {
+                PagePanel page = _pages[i];
+                if (page == null) continue;
+                if (offsets[i].X != 0 || offsets[i].Y != 0)
+                    page.AutoScrollPosition = offsets[i];
+            }
         }
 
         private int WrappedHeight(string text, Font font, int width)
@@ -1238,7 +1278,11 @@ namespace FrameBar
             next.ShowNetwork = _showNetwork.Checked;
             next.Use24Hour = _use24Hour.Checked;
             next.ShowSeconds = _showSeconds.Checked;
-            next.NetIntervalMs = (int)_intervalSeconds.Value * 1000;
+            // The control shows whole seconds, while stored values may be any
+            // multiple of 500 ms. Do not round an untouched value up/down just
+            // because the user pressed OK.
+            if ((int)_intervalSeconds.Value != _initialIntervalSeconds)
+                next.NetIntervalMs = (int)_intervalSeconds.Value * 1000;
             ThemeDefinition selectedTheme = _theme.SelectedItem as ThemeDefinition;
             if (selectedTheme != null) next.Theme = selectedTheme.Id;
 

@@ -32,6 +32,11 @@ static class MiniStateTests
         target.GetType().GetMethod(name, flags).Invoke(target, args);
     }
 
+    static T CallResult<T>(object target, string name, params object[] args)
+    {
+        return (T)target.GetType().GetMethod(name, flags).Invoke(target, args);
+    }
+
     static void Check(bool ok, string label)
     {
         Console.WriteLine((ok ? "PASS " : "FAIL ") + label);
@@ -272,6 +277,23 @@ static class MiniStateTests
             Check(blur.GetPixel(0, 0).A == 255, "100% opacity leaves the rendered pixel opaque");
         }
 
+        byte[] px =
+        {
+            10, 20, 30, 200,   // partly transparent blue-ish pixel
+            40, 50, 60, 0,     // fully transparent
+            1, 2, 3, 1,        // almost transparent
+            255, 255, 255, 255 // opaque white
+        };
+        OverlayForm.ApplyOpacityAndPremultiply(px, 8, 2, 2, 50);
+        Check(px[3] == 100 && px[0] == 3 && px[1] == 7 && px[2] == 11,
+            "opacity is folded into premultiplied alpha for a partly transparent pixel");
+        Check(px[4] == 0 && px[5] == 0 && px[6] == 0 && px[7] == 0,
+            "premultiplying opacity clears every channel of a fully transparent pixel");
+        Check(px[11] == 1 && px[8] == 0 && px[9] == 0 && px[10] == 0,
+            "a low alpha value keeps its rounded opacity and zeroes colour below 1/255");
+        Check(px[15] == 128 && px[12] == 128 && px[13] == 128 && px[14] == 128,
+            "50% opacity maps opaque white to premultiplied grey");
+
         string basePath = Path.Combine(Path.GetTempPath(), "framebar-preview-" + Guid.NewGuid().ToString("N"));
         string compactPath = Path.Combine(Path.GetDirectoryName(basePath),
             Path.GetFileNameWithoutExtension(basePath) + "-compact.png");
@@ -428,6 +450,40 @@ static class MiniStateTests
                 displayPage.AutoScrollMinSize.Height > 0,
                 "the display page including the sparkline switch fits at the minimum window height (" +
                 displayPage.AutoScrollMinSize.Height + " <= " + displayPage.ClientSize.Height + ")");
+
+            MethodInfo isInputKey = typeof(QuietNavButton).GetMethod("IsInputKey",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Check((bool)isInputKey.Invoke(nav[0], new object[] { Keys.Enter }) &&
+                (bool)isInputKey.Invoke(nav[0], new object[] { Keys.Space }),
+                "Enter and Space are input keys on the rail so they switch pages instead of pressing OK");
+
+            // Reproduce the scrolled-then-resized state on the display page.
+            // Relayout must not interpret absolute positions as viewport ones
+            // and drift the controls down by the scroll offset each resize.
+            dialog.MinimumSize = Size.Empty;
+            dialog.Size = new Size(900, 400);
+            Call(dialog, "ShowPage", 2, false);
+            dialog.Show();
+            Application.DoEvents();
+            CheckBox fpsCheck = Field<CheckBox>(dialog, "_showFps");
+            Point originalLogical = new Point(fpsCheck.Left, fpsCheck.Top);
+            displayPage.PerformLayout();
+            displayPage.AutoScroll = true;
+            displayPage.AutoScrollMinSize = new Size(0, 1000);
+            displayPage.PerformLayout();
+            displayPage.AutoScrollPosition = new Point(0, 180);
+            int beforeScroll = displayPage.AutoScrollPosition.Y;
+            Check(beforeScroll < 0 && fpsCheck.Top < originalLogical.Y,
+                "the test page can be scrolled before checking resize behaviour");
+            dialog.Size = new Size(920, 420);
+            Call(dialog, "LayoutChrome");
+            int afterScroll = displayPage.AutoScrollPosition.Y;
+            int logicalTopAfterResize = fpsCheck.Top - afterScroll;
+            Check(afterScroll <= beforeScroll && logicalTopAfterResize == originalLogical.Y &&
+                fpsCheck.Left - displayPage.AutoScrollPosition.X == originalLogical.X,
+                "resizing a scrolled page keeps its controls at fixed logical positions and preserves scroll (" +
+                beforeScroll + " -> " + afterScroll + ", logical top " + originalLogical.Y + " -> " +
+                logicalTopAfterResize + ")");
         }
     }
 
@@ -529,6 +585,16 @@ static class MiniStateTests
                 Field<Label>(dialog, "_themeDescription").Text == ThemeCatalog.Get("sakura").Blurb,
                 "choosing a theme updates the description and live preview together");
             Check(dialog.StartupAtLogon, "settings dialog exposes the requested startup toggle");
+        }
+
+        var fractional = new AppSettings();
+        fractional.NetIntervalMs = 2700;
+        using (var dialog = new SettingsForm(fractional, 1f, true, true))
+        {
+            Call(dialog, "SaveAndClose");
+            Check(dialog.Result.NetIntervalMs == 2700,
+                "pressing OK without editing keeps a stored half-second interval intact (" +
+                dialog.Result.NetIntervalMs + ")");
         }
     }
 

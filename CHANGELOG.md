@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-26
+
+### 变更
+
+- 降低两套玻璃主题的 CPU 占用：玻璃主题只由 66 ms 的刷新定时器绘制，不再被 250 ms 的采样定时器重复整帧渲染；同时复用渲染缓冲、缓存霜面纹理并合并透明度处理。开发机上 30 px 高的默认单行在演示模式下实测，玻璃主题约占单核 5%–8%（上一版约 8%–10%）。
+
+### 修复
+
+- 设置窗口在滚动后调整大小或最大化时，页面控件不再逐次下移，保留原来的滚动位置。
+- 设置页左侧导航获得焦点时，Enter 会切换页面，而不是误触「确定」并关闭窗口。
+- 打开设置窗口期间，悬浮条暂时取消置顶，不再盖住设置控件；关闭设置后自动恢复。
+- 只改其他设置并点「确定」时，已有的半秒级网络刷新间隔不再被改成整秒。
+- 重复启动时先检查已有实例，不再先弹 UAC；已有实例属于其他管理员账户时也不再启动崩溃。
+- 修复 FPS 采集组件快速退出或读取输出失败后，状态可能一直停在「采集中」、不自动重试的问题；不同 Windows 会话同时运行时，采集会话名互不干扰。
+- 每次开始 FPS 采集前都会重新校验内置采集组件的 SHA-256。
+
 ## [1.6.4] - 2026-12-25
 
 ### 新增
@@ -77,7 +93,8 @@
 - 修复 GPU 占用在 60 FPS 时长期显示 100%：按引擎分别汇总进程实例并计算利用率，再取最忙的引擎，不再跨引擎相加后截断。
 - 单行文字改为按实际字形边界居中，解决大号数字和标签视觉偏上的问题。
 
-[Unreleased]: https://github.com/LinineTy/FrameBar/compare/v1.6.4...HEAD
+[Unreleased]: https://github.com/LinineTy/FrameBar/compare/v1.6.5...HEAD
+[1.6.5]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.5
 [1.6.4]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.4
 [1.6.3]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.3
 [1.6.2]: https://github.com/LinineTy/FrameBar/releases/tag/v1.6.2

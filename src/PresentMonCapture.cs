@@ -21,6 +21,7 @@ namespace FrameBar
         private int _msIndex = 9;
         private int _droppedIndex = 6;
         private string _error = "";
+        private bool _exited;
         private bool _loggedFirstFrame;
         private string _lastLoggedStderr = "";
 
@@ -62,10 +63,15 @@ namespace FrameBar
                 _droppedIndex = 6;
                 _loggedFirstFrame = false;
                 _lastLoggedStderr = "";
+                _exited = false;
             }
 
+            // ETW session names are machine-wide, while FrameBar's mutex is
+            // per Windows session. Include the session id so two signed-in
+            // users cannot stop each other's capture.
             string args = "--process_id " + pid.ToString(CultureInfo.InvariantCulture) +
-                " --session_name FrameBar --stop_existing_session" +
+                " --session_name FrameBar-" + Process.GetCurrentProcess().SessionId.ToString(CultureInfo.InvariantCulture) +
+                " --stop_existing_session" +
                 " --output_stdout --no_console_stats --v1_metrics" +
                 " --no_track_gpu --no_track_input --exclude_dropped" +
                 " --terminate_on_proc_exit";
@@ -96,30 +102,54 @@ namespace FrameBar
             };
             process.Exited += delegate
             {
+                string log = null;
                 lock (_gate)
                 {
                     if (generation != _generation) return;
+                    _exited = true;
                     _running = false;
                     if (_error.Length == 0)
                         _error = "FPS 采集进程已退出。";
-                    DiagnosticLog.Warn("PresentMon 已退出：pid=" + pid + "，" + _error);
+                    log = "PresentMon 已退出：pid=" + pid + "，" + _error;
                 }
+                DiagnosticLog.Warn(log);
             };
 
             try
             {
                 process.Start();
-                lock (_gate)
+            }
+            catch (Exception ex)
+            {
+                SetError("无法启动 FPS 采集：" + ex.Message);
+                DiagnosticLog.Error("无法启动 PresentMon：" + ex);
+                try { process.Dispose(); } catch { }
+                return false;
+            }
+
+            bool attached = false;
+            lock (_gate)
+            {
+                if (generation == _generation && !_exited)
                 {
-                    if (generation != _generation)
-                    {
-                        try { process.Kill(); } catch { }
-                        process.Dispose();
-                        return false;
-                    }
                     _process = process;
                     _running = true;
+                    attached = true;
                 }
+                else if (generation == _generation && _error.Length == 0)
+                {
+                    _error = "FPS 采集进程已退出。";
+                }
+            }
+            if (!attached)
+            {
+                try { if (!process.HasExited) process.Kill(); } catch { }
+                try { process.Dispose(); } catch { }
+                return false;
+            }
+
+            try
+            {
                 try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
@@ -127,9 +157,19 @@ namespace FrameBar
             }
             catch (Exception ex)
             {
-                SetError("无法启动 FPS 采集：" + ex.Message);
-                DiagnosticLog.Error("无法启动 PresentMon：" + ex);
+                lock (_gate)
+                {
+                    if (generation == _generation)
+                    {
+                        _running = false;
+                        _exited = true;
+                        if (_error.Length == 0) _error = "无法启动 FPS 采集：" + ex.Message;
+                        if (_process == process) _process = null;
+                    }
+                }
+                try { if (!process.HasExited) process.Kill(); } catch { }
                 try { process.Dispose(); } catch { }
+                DiagnosticLog.Error("无法读取 PresentMon 输出：" + ex);
                 return false;
             }
         }
@@ -243,6 +283,7 @@ namespace FrameBar
                 _running = false;
                 _pid = 0;
                 _error = "";
+                _exited = false;
                 p = _process;
                 _process = null;
             }

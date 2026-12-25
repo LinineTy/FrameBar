@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -16,6 +17,15 @@ namespace FrameBar
     internal static class GlassRenderer
     {
         internal const int PaddingLogical = 32;
+
+        // Render is called from the UI thread only (overlay timer and settings
+        // preview paint). Reuse the large per-frame working buffers instead of
+        // allocating several LOH-sized float arrays every 66 ms.
+        [ThreadStatic] private static float[] _redScratch;
+        [ThreadStatic] private static float[] _greenScratch;
+        [ThreadStatic] private static float[] _blueScratch;
+        [ThreadStatic] private static byte[] _rowScratch;
+        [ThreadStatic] private static Dictionary<long, float[]> _cloudCache;
 
         internal static int PixelPadding(float scale)
         {
@@ -43,15 +53,51 @@ namespace FrameBar
             if (w <= 0 || h <= 0) return null;
 
             int length = rawW * rawH;
-            float[] red = new float[length];
-            float[] green = new float[length];
-            float[] blue = new float[length];
+            float[] red = EnsureFloats(ref _redScratch, length);
+            float[] green = EnsureFloats(ref _greenScratch, length);
+            float[] blue = EnsureFloats(ref _blueScratch, length);
             ReadChannels(raw, red, green, blue);
             if (theme.Finish == ThemeFinish.FrostedGlass)
                 return RenderFrosted(red, green, blue, rawW, rawH, pad, w, h, theme, scale);
             if (theme.Finish == ThemeFinish.LiquidGlass)
                 return RenderLiquid(red, green, blue, rawW, rawH, pad, w, h, radius, theme, scale);
             return null;
+        }
+
+        private static float[] EnsureFloats(ref float[] buffer, int length)
+        {
+            if (buffer == null || buffer.Length < length) buffer = new float[length];
+            return buffer;
+        }
+
+        private static byte[] EnsureRow(int length)
+        {
+            if (_rowScratch == null || _rowScratch.Length < length) _rowScratch = new byte[length];
+            return _rowScratch;
+        }
+
+        /// <summary>
+        /// The frost-cloud term only depends on the output pixel coordinates.
+        /// Cache it per size so the two Math.Sin calls are not run again for
+        /// every frame; several sizes can be live at once (overlay compact/full
+        /// and the settings preview), hence a small per-thread dictionary.
+        /// </summary>
+        private static float[] GetCloudTexture(int w, int h)
+        {
+            if (_cloudCache == null) _cloudCache = new Dictionary<long, float[]>();
+            long key = ((long)w << 32) | (uint)h;
+            float[] cloud;
+            if (_cloudCache.TryGetValue(key, out cloud)) return cloud;
+            cloud = new float[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                    cloud[y * w + x] = (float)(Math.Sin(x * 0.061f + y * 0.173f) *
+                        Math.Sin(y * 0.131f - x * 0.023f)) * 1.3f;
+            }
+            if (_cloudCache.Count >= 12) _cloudCache.Clear();
+            _cloudCache[key] = cloud;
+            return cloud;
         }
 
         private static void ReadChannels(Bitmap raw, float[] red, float[] green, float[] blue)
@@ -62,10 +108,11 @@ namespace FrameBar
                 ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
-                byte[] row = new byte[w * 4];
+                int rowBytes = w * 4;
+                byte[] row = EnsureRow(rowBytes);
                 for (int y = 0; y < h; y++)
                 {
-                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, rowBytes);
                     int dst = y * w;
                     for (int x = 0; x < w; x++)
                     {
@@ -132,7 +179,9 @@ namespace FrameBar
 
         private static byte ToByte(float value)
         {
-            int n = (int)Math.Round(value);
+            // Hot per-pixel path: round half up instead of Math.Round's slower
+            // banker's rounding. Clamping below preserves the old 0..255 range.
+            int n = (int)(value + 0.5f);
             return (byte)(n < 0 ? 0 : (n > 255 ? 255 : n));
         }
 
@@ -182,13 +231,15 @@ namespace FrameBar
             float[] br = Blur(lowR, lowW, lowH, radius);
             float[] bg = Blur(lowG, lowW, lowH, radius);
             float[] bb = Blur(lowB, lowW, lowH, radius);
+            float[] cloudTexture = GetCloudTexture(w, h);
             const float transmission = 0.27f;
             var output = new Bitmap(w, h, PixelFormat.Format32bppArgb);
             BitmapData data = output.LockBits(new Rectangle(0, 0, w, h),
                 ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
             try
             {
-                byte[] row = new byte[w * 4];
+                int rowBytes = w * 4;
+                byte[] row = EnsureRow(rowBytes);
                 for (int y = 0; y < h; y++)
                 {
                     float v = h > 1 ? y / (float)(h - 1) : 0f;
@@ -210,9 +261,7 @@ namespace FrameBar
                         float coarse = (((hash >> 16) & 0xFF) / 255f - 0.5f) * 2.4f;
                         // A thin, slow frost-cloud undulation breaks up the flat
                         // milkiness without showing any readable pattern.
-                        float cloud = (float)(Math.Sin(x * 0.061f + y * 0.173f) *
-                            Math.Sin(y * 0.131f - x * 0.023f)) * 1.3f;
-                        float grain = fine + coarse + cloud;
+                        float grain = fine + coarse + cloudTexture[y * w + x];
                         float r = tr + (diffuseR - tr) * transmission + grain;
                         float g = tg + (diffuseG - tg) * transmission + grain;
                         float b = tb + (diffuseB - tb) * transmission + grain;
@@ -222,7 +271,7 @@ namespace FrameBar
                         row[o + 2] = ToByte(r);
                         row[o + 3] = 255;
                     }
-                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), row.Length);
+                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), rowBytes);
                 }
             }
             finally { output.UnlockBits(data); }
@@ -277,7 +326,8 @@ namespace FrameBar
                 ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
             try
             {
-                byte[] row = new byte[w * 4];
+                int rowBytes = w * 4;
+                byte[] row = EnsureRow(rowBytes);
                 for (int y = 0; y < h; y++)
                 {
                     float v = h > 1 ? y / (float)(h - 1) : 0f;
@@ -349,7 +399,7 @@ namespace FrameBar
                         row[o + 2] = ToByte(r + sparkle);
                         row[o + 3] = 255;
                     }
-                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), row.Length);
+                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), rowBytes);
                 }
             }
             finally { output.UnlockBits(data); }
