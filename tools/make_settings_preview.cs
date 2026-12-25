@@ -20,7 +20,7 @@ namespace FrameBar
                 Console.Error.WriteLine("usage: make_settings_preview <out.png> [page 1-5]");
                 return 2;
             }
-            int page = 1;
+            int page = 2;
             if (args.Length > 1) int.TryParse(args[1], out page);
             try
             {
@@ -30,6 +30,7 @@ namespace FrameBar
                 current.Theme = "liquidglass";
                 using (var dialog = new SettingsForm(current, 1f, true, true))
                 {
+                    dialog.UseAnimations = false;
                     // Owner-drawn ComboBox items and custom previews only paint
                     // once the controls have real handles. Park the dialog well
                     // outside the work area so it never flashes on screen.

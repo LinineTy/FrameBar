@@ -47,7 +47,6 @@ namespace FrameBar
         public int TopLineAlpha;
         public int HairlineAlpha;
         public int BorderAlpha;
-        public int ShadowAlpha;
         // Derived rather than separately maintained: the preview, settings
         // swatches and live overlay must all agree on which finishes sample
         // the desktop.
@@ -87,8 +86,7 @@ namespace FrameBar
                 SheenAlpha = 18,
                 TopLineAlpha = 34,
                 HairlineAlpha = 22,
-                BorderAlpha = 27,
-                ShadowAlpha = 6
+                BorderAlpha = 27
             },
             new ThemeDefinition
             {
@@ -114,8 +112,7 @@ namespace FrameBar
                 SheenAlpha = 22,
                 TopLineAlpha = 42,
                 HairlineAlpha = 25,
-                BorderAlpha = 36,
-                ShadowAlpha = 7
+                BorderAlpha = 36
             },
             new ThemeDefinition
             {
@@ -141,8 +138,7 @@ namespace FrameBar
                 SheenAlpha = 20,
                 TopLineAlpha = 38,
                 HairlineAlpha = 24,
-                BorderAlpha = 34,
-                ShadowAlpha = 7
+                BorderAlpha = 34
             },
             new ThemeDefinition
             {
@@ -168,8 +164,7 @@ namespace FrameBar
                 SheenAlpha = 15,
                 TopLineAlpha = 32,
                 HairlineAlpha = 23,
-                BorderAlpha = 32,
-                ShadowAlpha = 7
+                BorderAlpha = 32
             },
             new ThemeDefinition
             {
@@ -195,8 +190,7 @@ namespace FrameBar
                 SheenAlpha = 10,
                 TopLineAlpha = 32,
                 HairlineAlpha = 23,
-                BorderAlpha = 42,
-                ShadowAlpha = 7
+                BorderAlpha = 42
             },
             new ThemeDefinition
             {
@@ -223,8 +217,7 @@ namespace FrameBar
                 SheenAlpha = 82,
                 TopLineAlpha = 110,
                 HairlineAlpha = 28,
-                BorderAlpha = 52,
-                ShadowAlpha = 9
+                BorderAlpha = 52
             },
             new ThemeDefinition
             {
@@ -251,8 +244,7 @@ namespace FrameBar
                 SheenAlpha = 92,
                 TopLineAlpha = 116,
                 HairlineAlpha = 28,
-                BorderAlpha = 46,
-                ShadowAlpha = 9
+                BorderAlpha = 46
             },
             new ThemeDefinition
             {
@@ -278,8 +270,7 @@ namespace FrameBar
                 SheenAlpha = 42,
                 TopLineAlpha = 185,
                 HairlineAlpha = 32,
-                BorderAlpha = 58,
-                ShadowAlpha = 11
+                BorderAlpha = 58
             },
             new ThemeDefinition
             {
@@ -306,8 +297,7 @@ namespace FrameBar
                 SheenAlpha = 96,
                 TopLineAlpha = 212,
                 HairlineAlpha = 42,
-                BorderAlpha = 74,
-                ShadowAlpha = 10
+                BorderAlpha = 74
             }
         };
 

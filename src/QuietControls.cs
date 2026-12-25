@@ -6,11 +6,13 @@ using System.Windows.Forms;
 namespace FrameBar
 {
     /// <summary>
-    /// TrackBar keeps all native value/keyboard/mouse behaviour but paints a
-    /// slim copper slider instead of the blue system thumb. The square-hit
-    /// area stays as wide as the original control.
+    /// A fully owner-painted slider. WinForms' TrackBar is a native common
+    /// control and still lets the native tick painter draw over UserPaint
+    /// output, which is why dense tick marks used to appear on the settings
+    /// sheet. This control keeps the value, keyboard and drag behaviour in
+    /// managed code so no native decoration can leak through.
     /// </summary>
-    internal sealed class QuietSlider : TrackBar
+    internal sealed class QuietSlider : Control
     {
         public Color TrackColor = Color.FromArgb(218, 210, 196);
         public Color FillColor = Color.FromArgb(162, 84, 42);
@@ -19,14 +21,88 @@ namespace FrameBar
         public int Inset = 10;
         public int ThumbSize = 16;
         public int TrackHeight = 4;
+        public int SmallChange = 1;
+        public int LargeChange = 5;
+        public event EventHandler ValueChanged;
+
+        private int _minimum;
+        private int _maximum = 100;
+        private int _value;
+        private bool _hover;
+        private bool _dragging;
 
         public QuietSlider()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                ControlStyles.SupportsTransparentBackColor, true);
-            TickStyle = TickStyle.None;
-            AutoSize = false;
+                ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            TabStop = true;
+            Cursor = Cursors.Hand;
+            AccessibleRole = AccessibleRole.Slider;
+            BackColor = Color.Transparent;
+        }
+
+        public int Minimum
+        {
+            get { return _minimum; }
+            set
+            {
+                if (_minimum == value) return;
+                _minimum = value;
+                if (_maximum < _minimum) _maximum = _minimum;
+                SetValueCore(_value, true);
+                Invalidate();
+            }
+        }
+
+        public int Maximum
+        {
+            get { return _maximum; }
+            set
+            {
+                if (_maximum == value) return;
+                _maximum = value;
+                if (_minimum > _maximum) _minimum = _maximum;
+                SetValueCore(_value, true);
+                Invalidate();
+            }
+        }
+
+        public int Value
+        {
+            get { return _value; }
+            set { SetValueCore(value, true); }
+        }
+
+        private void SetValueCore(int value, bool raiseEvent)
+        {
+            int next = Math.Max(_minimum, Math.Min(_maximum, value));
+            if (next == _value) return;
+            _value = next;
+            Invalidate();
+            if (raiseEvent)
+            {
+                EventHandler handler = ValueChanged;
+                if (handler != null) handler(this, EventArgs.Empty);
+            }
+        }
+
+        private int TrackLeft
+        {
+            get { return Math.Max(1, Inset); }
+        }
+
+        private int TrackRight
+        {
+            get { return Math.Max(TrackLeft + 1, Width - Math.Max(1, Inset)); }
+        }
+
+        private void SetValueFromPointer(int x)
+        {
+            int left = TrackLeft;
+            int right = TrackRight;
+            float fraction = Math.Max(0f, Math.Min(1f, (float)(x - left) / Math.Max(1, right - left)));
+            SetValueCore(_minimum + (int)Math.Round(fraction * (_maximum - _minimum)), true);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -34,23 +110,36 @@ namespace FrameBar
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.Clear(Parent != null ? Parent.BackColor : BackColor);
-            float span = Maximum - Minimum;
-            float fraction = span > 0 ? (Value - Minimum) / span : 0f;
-            float left = Inset;
-            float right = Math.Max(left + 1, Width - Inset);
+            Color background = Parent != null ? Parent.BackColor : (BackColor.A > 0 ? BackColor : Color.FromArgb(244, 241, 234));
+            g.Clear(background);
+
+            float left = TrackLeft;
+            float right = TrackRight;
             float cy = Height * 0.5f;
             float th = Math.Max(2, TrackHeight);
+            float span = _maximum - _minimum;
+            float fraction = span > 0f ? (_value - _minimum) / span : 0f;
             float center = left + (right - left) * fraction;
+            float thumb = Math.Max(8, ThumbSize);
+            Color fill = Enabled ? FillColor : Color.FromArgb(168, 160, 147);
+
             using (GraphicsPath track = Rounded(new RectangleF(left, cy - th * 0.5f, right - left, th), th * 0.5f))
-            using (var brush = new SolidBrush(TrackColor))
+            using (var brush = new SolidBrush(Enabled ? TrackColor : Color.FromArgb(226, 221, 211)))
                 g.FillPath(brush, track);
             float filled = Math.Max(th, center - left);
             using (GraphicsPath active = Rounded(new RectangleF(left, cy - th * 0.5f, filled, th), th * 0.5f))
-            using (var brush = new SolidBrush(Enabled ? FillColor : Color.FromArgb(168, 160, 147)))
+            using (var brush = new SolidBrush(fill))
                 g.FillPath(brush, active);
 
-            float thumb = Math.Max(8, ThumbSize);
+            if (Enabled && (_hover || _dragging) && !Focused)
+            {
+                float halo = thumb * 0.5f + 4f;
+                using (var wash = new SolidBrush(Color.FromArgb(_dragging ? 36 : 22, FillColor)))
+                    g.FillEllipse(wash, center - halo, cy - halo, halo * 2f, halo * 2f);
+            }
+
+            // Keep the real hit area generous while the drawn thumb stays
+            // compact. There are deliberately no scale ticks or labels here.
             RectangleF knob = new RectangleF(center - thumb * 0.5f, cy - thumb * 0.5f, thumb, thumb);
             using (var outer = new SolidBrush(Enabled ? ThumbBorderColor : Color.FromArgb(170, 163, 150)))
                 g.FillEllipse(outer, knob);
@@ -62,17 +151,119 @@ namespace FrameBar
                 g.FillEllipse(centerBrush, center - dot * 0.5f, cy - dot * 0.5f, dot, dot);
             if (Focused && ShowFocusCues)
             {
-                using (var focus = new Pen(FillColor, 1f))
-                    g.DrawEllipse(focus, knob.X - 2.5f, knob.Y - 2.5f, knob.Width + 5f, knob.Height + 5f);
+                using (var focus = new Pen(Color.FromArgb(170, FillColor), 1.5f))
+                    g.DrawEllipse(focus, knob.X - 3f, knob.Y - 3f, knob.Width + 6f, knob.Height + 6f);
             }
         }
 
-        protected override void OnValueChanged(EventArgs e) { Invalidate(); base.OnValueChanged(e); }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && Enabled)
+            {
+                try { Focus(); } catch { }
+                _dragging = true;
+                Capture = true;
+                SetValueFromPointer(e.X);
+                Invalidate();
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_dragging && (e.Button & MouseButtons.Left) == MouseButtons.Left)
+                SetValueFromPointer(e.X);
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && _dragging)
+            {
+                _dragging = false;
+                Capture = false;
+                Invalidate();
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            if (!Capture)
+            {
+                _dragging = false;
+                Invalidate();
+            }
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (Enabled && Focused)
+            {
+                Step(e.Delta > 0 ? SmallChange : -SmallChange);
+                return;
+            }
+            base.OnMouseWheel(e);
+        }
+
+        private void Step(int amount)
+        {
+            if (!Enabled) return;
+            SetValueCore(_value + amount, true);
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            Keys key = keyData & Keys.KeyCode;
+            if (key == Keys.Left || key == Keys.Right || key == Keys.Up || key == Keys.Down ||
+                key == Keys.Home || key == Keys.End || key == Keys.PageUp || key == Keys.PageDown)
+                return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (Enabled)
+            {
+                switch (e.KeyCode)
+                {
+                    case Keys.Left:
+                    case Keys.Down:
+                        Step(-Math.Max(1, SmallChange));
+                        e.Handled = true;
+                        return;
+                    case Keys.Right:
+                    case Keys.Up:
+                        Step(Math.Max(1, SmallChange));
+                        e.Handled = true;
+                        return;
+                    case Keys.PageDown:
+                        Step(-Math.Max(1, LargeChange));
+                        e.Handled = true;
+                        return;
+                    case Keys.PageUp:
+                        Step(Math.Max(1, LargeChange));
+                        e.Handled = true;
+                        return;
+                    case Keys.Home:
+                        SetValueCore(_minimum, true);
+                        e.Handled = true;
+                        return;
+                    case Keys.End:
+                        SetValueCore(_maximum, true);
+                        e.Handled = true;
+                        return;
+                }
+            }
+            base.OnKeyDown(e);
+        }
+
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
         protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
         protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
-        protected override void OnMouseEnter(EventArgs e) { Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { Invalidate(); base.OnMouseLeave(e); }
 
         private static GraphicsPath Rounded(RectangleF r, float radius)
         {

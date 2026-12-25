@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Microsoft.Win32;
 
 namespace FrameBar
@@ -64,9 +65,82 @@ namespace FrameBar
             get { return ShowFps || ShowFrameTime || ShowLow || ShowCpu || ShowGpu || ShowRam || ShowTime || ShowNetwork; }
         }
 
-        private static bool ReadFlag(RegistryKey key, string name, bool fallback)
+        /// <summary>
+        /// Reads one registry value without letting a bad type or bad text
+        /// abort the rest of the settings. Strings are accepted when they hold
+        /// a number (or a boolean for switches), QWord values are bounded to
+        /// Int32 before clamping. A missing or malformed value simply behaves
+        /// as if that one value were absent.
+        /// </summary>
+        private static bool TryReadInt32(Func<string, object> read, string name, out int value)
         {
-            return Convert.ToInt32(key.GetValue(name, fallback ? 1 : 0)) != 0;
+            value = 0;
+            try
+            {
+                object raw = read(name);
+                if (raw == null) return false;
+                if (raw is int)
+                {
+                    value = (int)raw;
+                    return true;
+                }
+                if (raw is long)
+                {
+                    long wide = (long)raw;
+                    value = wide > int.MaxValue ? int.MaxValue : (wide < int.MinValue ? int.MinValue : (int)wide);
+                    return true;
+                }
+                if (raw is short || raw is ushort || raw is byte || raw is sbyte)
+                {
+                    value = Convert.ToInt32(raw, CultureInfo.InvariantCulture);
+                    return true;
+                }
+                string text = raw as string;
+                if (text == null) return false;
+                text = text.Trim();
+                if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                    return true;
+                bool flag;
+                if (bool.TryParse(text, out flag))
+                {
+                    value = flag ? 1 : 0;
+                    return true;
+                }
+                value = 0;
+                return false;
+            }
+            catch
+            {
+                value = 0;
+                return false;
+            }
+        }
+
+        private static int ReadInt(Func<string, object> read, string name, int fallback)
+        {
+            int value;
+            return TryReadInt32(read, name, out value) ? value : fallback;
+        }
+
+        private static bool ReadFlag(Func<string, object> read, string name, bool fallback)
+        {
+            int value;
+            return TryReadInt32(read, name, out value) ? value != 0 : fallback;
+        }
+
+        private static string ReadTheme(Func<string, object> read, string name, string fallback)
+        {
+            try
+            {
+                object raw = read(name);
+                string text = raw as string;
+                if (text == null) return fallback;
+                return ThemeCatalog.NormalizeId(text, fallback);
+            }
+            catch
+            {
+                return fallback;
+            }
         }
 
         private static int Clamp(int value, int min, int max)
@@ -87,39 +161,57 @@ namespace FrameBar
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath, false))
                 {
                     if (key == null) return s;
-                    s.AutoMini = Convert.ToInt32(key.GetValue("AutoMini", 1)) != 0;
-                    s.GameOnly = Convert.ToInt32(key.GetValue("GameOnly", 1)) != 0;
-                    s.TipShown = Convert.ToInt32(key.GetValue("TipShown", 0)) != 0;
-                    s.Opacity = Clamp(Convert.ToInt32(key.GetValue("Opacity", DefaultOpacity)),
-                        MinOpacity, MaxOpacity);
-                    s.CompactHeight = Clamp(Convert.ToInt32(key.GetValue("CompactHeight", DefaultCompactHeight)),
-                        MinCompactHeight, MaxCompactHeight);
-                    s.ShowFps = ReadFlag(key, "ShowFps", true);
-                    s.ShowFpsSparkline = ReadFlag(key, "ShowFpsSparkline", true);
-                    s.ShowFrameTime = ReadFlag(key, "ShowFrameTime", false);
-                    s.ShowLow = ReadFlag(key, "ShowLow", true);
-                    s.ShowCpu = ReadFlag(key, "ShowCpu", true);
-                    s.ShowGpu = ReadFlag(key, "ShowGpu", true);
-                    s.ShowRam = ReadFlag(key, "ShowRam", false);
-                    s.ShowTime = ReadFlag(key, "ShowTime", true);
-                    s.ShowNetwork = ReadFlag(key, "ShowNetwork", true);
-                    s.ShowSeconds = ReadFlag(key, "ShowSeconds", false);
-                    s.Use24Hour = ReadFlag(key, "Use24Hour", true);
-                    s.NetIntervalMs = Clamp(Convert.ToInt32(key.GetValue("NetIntervalMs", DefaultNetIntervalMs)),
-                        MinNetIntervalMs, MaxNetIntervalMs);
-                    s.Theme = ThemeCatalog.NormalizeId(
-                        Convert.ToString(key.GetValue("Theme", ThemeCatalog.DefaultId)), ThemeCatalog.DefaultId);
-                    object x = key.GetValue("X");
-                    object y = key.GetValue("Y");
-                    if (x != null && y != null)
+                    ReadStoredValues(s, delegate(string name)
                     {
-                        s.X = Convert.ToInt32(x);
-                        s.Y = Convert.ToInt32(y);
-                    }
+                        return key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    });
                 }
             }
             catch { }
             return s;
+        }
+
+        /// <summary>
+        /// Same parsing path as the registry loader, fed by an in-memory
+        /// reader. This keeps malformed-value coverage independent of registry
+        /// permissions in restricted test environments.
+        /// </summary>
+        internal static AppSettings LoadFromReader(Func<string, object> read, string keyPath)
+        {
+            var s = new AppSettings(keyPath);
+            try { ReadStoredValues(s, read); }
+            catch { }
+            return s;
+        }
+
+        private static void ReadStoredValues(AppSettings s, Func<string, object> read)
+        {
+            s.AutoMini = ReadFlag(read, "AutoMini", true);
+            s.GameOnly = ReadFlag(read, "GameOnly", true);
+            s.TipShown = ReadFlag(read, "TipShown", false);
+            s.Opacity = Clamp(ReadInt(read, "Opacity", DefaultOpacity), MinOpacity, MaxOpacity);
+            s.CompactHeight = Clamp(ReadInt(read, "CompactHeight", DefaultCompactHeight),
+                MinCompactHeight, MaxCompactHeight);
+            s.ShowFps = ReadFlag(read, "ShowFps", true);
+            s.ShowFpsSparkline = ReadFlag(read, "ShowFpsSparkline", true);
+            s.ShowFrameTime = ReadFlag(read, "ShowFrameTime", false);
+            s.ShowLow = ReadFlag(read, "ShowLow", true);
+            s.ShowCpu = ReadFlag(read, "ShowCpu", true);
+            s.ShowGpu = ReadFlag(read, "ShowGpu", true);
+            s.ShowRam = ReadFlag(read, "ShowRam", false);
+            s.ShowTime = ReadFlag(read, "ShowTime", true);
+            s.ShowNetwork = ReadFlag(read, "ShowNetwork", true);
+            s.ShowSeconds = ReadFlag(read, "ShowSeconds", false);
+            s.Use24Hour = ReadFlag(read, "Use24Hour", true);
+            s.NetIntervalMs = Clamp(ReadInt(read, "NetIntervalMs", DefaultNetIntervalMs),
+                MinNetIntervalMs, MaxNetIntervalMs);
+            s.Theme = ReadTheme(read, "Theme", ThemeCatalog.DefaultId);
+            int x, y;
+            if (TryReadInt32(read, "X", out x) && TryReadInt32(read, "Y", out y))
+            {
+                s.X = x;
+                s.Y = y;
+            }
         }
 
         public void Save()

@@ -20,7 +20,18 @@ static class ParserTests
             var live = new PresentMonCapture();
             int gotFrames = 0;
             live.FrameArrived = delegate { Interlocked.Increment(ref gotFrames); };
-            bool started = live.Start(helper, 1);
+            var guard = new System.IO.FileStream(helper, System.IO.FileMode.Open,
+                System.IO.FileAccess.Read, System.IO.FileShare.Read);
+            bool started;
+            try
+            {
+                started = live.Start(helper, 1, guard);
+                guard = null; // PresentMonCapture owns/released it.
+            }
+            finally
+            {
+                if (guard != null) guard.Dispose();
+            }
             Thread.Sleep(1800);
             Console.WriteLine("started=" + started + " running=" + live.Running + " frames=" + gotFrames);
             Console.WriteLine("error=" + live.Error);

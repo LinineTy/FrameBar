@@ -14,6 +14,7 @@ namespace FrameBar
         public const long WS_EX_TOPMOST = 0x00000008L;
         public const uint WDA_NONE = 0x00000000;
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+        public const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
 
         public const uint GW_HWNDPREV = 3;
 
@@ -120,5 +121,21 @@ namespace FrameBar
 
         [DllImport("kernel32.dll")]
         public static extern bool GlobalMemoryStatusEx([In, Out] MEMORYSTATUSEX lpBuffer);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out int pvParam, uint fWinIni);
+
+        /// <summary>False when Windows' "Show animations" accessibility setting is off.</summary>
+        public static bool ClientAreaAnimationsEnabled()
+        {
+            try
+            {
+                int enabled = 1;
+                if (SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, out enabled, 0))
+                    return enabled != 0;
+            }
+            catch { }
+            return true;
+        }
     }
 }

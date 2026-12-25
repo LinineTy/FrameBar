@@ -15,8 +15,9 @@ namespace FrameBar
 {
     internal sealed class OverlayForm : Form
     {
-        // Logical layout units (96 dpi). The window also has a transparent rim
-        // for the soft shadow; the visible bar begins at (Rim, Rim).
+        // Logical layout units (96 dpi). The window keeps a transparent rim so
+        // the visible bar begins at (Rim, Rim); the rim is not painted and
+        // never grows into a dark halo around the strip.
         private const float FullHeight = 78f;
         private const float FullFpsWidth = 380f;
         private const float FullGap = 12f;
@@ -103,27 +104,24 @@ namespace FrameBar
         private Timer _glassTimer;
         private bool _renderingPreview;
         private Bitmap _glassChrome;
-        private Bitmap _glassShadowCache;
         private bool _glassChromeMini;
         private bool _glassChromeLocked;
         private string _glassChromeTheme = "";
 
         private NotifyIcon _tray;
         private ContextMenuStrip _menu;
-        private ToolStripMenuItem _lockItem;
-        private ToolStripMenuItem _visibilityItem;
         private ToolStripMenuItem _settingsItem;
-        private ToolStripMenuItem _themeItem;
-        private ToolStripMenuItem _autoMiniItem;
-        private ToolStripMenuItem _gameOnlyItem;
+        private ToolStripMenuItem _visibilityItem;
+        private ToolStripMenuItem _lockItem;
         private ToolStripMenuItem _centerItem;
+        private ToolStripMenuItem _helpItem;
         private ToolStripMenuItem _captureItem;
-        private ToolStripMenuItem _startupItem;
         private ToolStripMenuItem _aboutItem;
         private ToolStripMenuItem _licenseItem;
         private ToolStripMenuItem _logItem;
         private ToolStripMenuItem _copyDiagnosticsItem;
         private ToolStripMenuItem _exitItem;
+        private Font _menuActionFont;
         private Timer _timer;
         private ToolStripDropDown _openMenu;
 
@@ -499,9 +497,9 @@ namespace FrameBar
                 try { _staticLayer.Dispose(); } catch { }
                 _staticLayer = null;
             }
-            // The decorative rim, static labels and soft shadow do not depend
-            // on the moving backdrop. Callers dispose them only when geometry,
-            // theme or lock state changes; glass frames reuse the caches.
+            // The static ornaments and labels do not depend on the moving
+            // backdrop. Callers dispose them only when geometry, theme or lock
+            // state changes; glass frames reuse the caches.
             DisposeGlassChrome();
         }
 
@@ -511,11 +509,6 @@ namespace FrameBar
             {
                 try { _glassChrome.Dispose(); } catch { }
                 _glassChrome = null;
-            }
-            if (_glassShadowCache != null)
-            {
-                try { _glassShadowCache.Dispose(); } catch { }
-                _glassShadowCache = null;
             }
             _glassChromeTheme = "";
         }
@@ -746,50 +739,49 @@ namespace FrameBar
         {
             _menu = new ContextMenuStrip();
             _menu.ShowImageMargin = false;
-            _menu.ShowCheckMargin = true;
+            _menu.ShowCheckMargin = false;
+            _menu.ShowItemToolTips = true;
             _menu.Opening += delegate { UpdateMenuState(); };
             _menu.Closed += delegate { _openMenu = null; };
             _menu.Opened += delegate { _openMenu = _menu; };
 
-            _visibilityItem = new ToolStripMenuItem("隐藏悬浮窗", null, delegate { ToggleOverlayVisibility(); });
-            _lockItem = new ToolStripMenuItem("解锁并拖动", null, delegate { ToggleLocked(); });
-            _settingsItem = new ToolStripMenuItem("主题、外观与显示…", null, delegate { OpenSettings(); });
-            _themeItem = new ToolStripMenuItem("主题");
-            ThemeDefinition[] themes = ThemeCatalog.All;
-            for (int i = 0; i < themes.Length; i++)
+            // One obvious primary action owns the first row and is bold, the
+            // same convention as native Windows tray menus. Everyday overlay
+            // actions stay on the first level; infrequent diagnostics live in
+            // one submenu. Theme, display and startup choices are settings and
+            // deliberately are not duplicated here.
+            _settingsItem = new ToolStripMenuItem("打开设置…", null, delegate { OpenSettings(); });
+            try
             {
-                ThemeDefinition option = themes[i];
-                string id = option.Id;
-                var item = new ToolStripMenuItem(option.Name, null, delegate { SetTheme(id); });
-                item.Tag = id;
-                item.Checked = string.Equals(_settings.Theme, id, StringComparison.OrdinalIgnoreCase);
-                _themeItem.DropDownItems.Add(item);
+                _menuActionFont = new Font(_menu.Font, FontStyle.Bold);
+                _settingsItem.Font = _menuActionFont;
             }
-            _autoMiniItem = new ToolStripMenuItem("吸顶自动折叠成单行", null, delegate { SetAutoMini(!_autoMini); });
-            _gameOnlyItem = new ToolStripMenuItem("只跟随前台游戏", null, delegate { SetGameOnly(!_gameOnly); });
-            _startupItem = new ToolStripMenuItem("开机自启动", null, delegate { ToggleStartupFromMenu(); });
+            catch { }
+            _visibilityItem = new ToolStripMenuItem("隐藏悬浮条", null, delegate { ToggleOverlayVisibility(); });
+            _lockItem = new ToolStripMenuItem("解锁并拖动", null, delegate { ToggleLocked(); });
             _centerItem = new ToolStripMenuItem("重新居中", null, delegate { Recenter(); });
+            _helpItem = new ToolStripMenuItem("帮助与诊断");
             _captureItem = new ToolStripMenuItem("FPS 采集", null, delegate { OnCaptureMenu(); });
-            _aboutItem = new ToolStripMenuItem("关于 FrameBar", null, delegate { ShowAbout(); });
-            _licenseItem = new ToolStripMenuItem("第三方许可", null, delegate { ShowLicense(); });
             _logItem = new ToolStripMenuItem("打开诊断日志", null, delegate { OpenDiagnosticLog(); });
             _copyDiagnosticsItem = new ToolStripMenuItem("复制诊断信息", null, delegate { CopyDiagnostics(); });
-            _exitItem = new ToolStripMenuItem("退出 FrameBar（结束进程）", null, delegate { ExitApplication(); });
+            _aboutItem = new ToolStripMenuItem("关于 FrameBar", null, delegate { ShowAbout(); });
+            _licenseItem = new ToolStripMenuItem("第三方许可", null, delegate { ShowLicense(); });
+            _exitItem = new ToolStripMenuItem("退出 FrameBar", null, delegate { ExitApplication(); });
 
+            _menu.Items.Add(_settingsItem);
+            _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_visibilityItem);
             _menu.Items.Add(_lockItem);
-            _menu.Items.Add(_settingsItem);
-            _menu.Items.Add(_themeItem);
-            _menu.Items.Add(_autoMiniItem);
-            _menu.Items.Add(_gameOnlyItem);
-            _menu.Items.Add(_startupItem);
             _menu.Items.Add(_centerItem);
             _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(_captureItem);
-            _menu.Items.Add(_aboutItem);
-            _menu.Items.Add(_licenseItem);
-            _menu.Items.Add(_logItem);
-            _menu.Items.Add(_copyDiagnosticsItem);
+            _helpItem.DropDownItems.Add(_captureItem);
+            _helpItem.DropDownItems.Add(new ToolStripSeparator());
+            _helpItem.DropDownItems.Add(_logItem);
+            _helpItem.DropDownItems.Add(_copyDiagnosticsItem);
+            _helpItem.DropDownItems.Add(new ToolStripSeparator());
+            _helpItem.DropDownItems.Add(_aboutItem);
+            _helpItem.DropDownItems.Add(_licenseItem);
+            _menu.Items.Add(_helpItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_exitItem);
 
@@ -807,7 +799,7 @@ namespace FrameBar
             _tray.ContextMenuStrip = _menu;
             _tray.MouseDoubleClick += delegate(object sender, MouseEventArgs e)
             {
-                if (e.Button == MouseButtons.Left) ToggleOverlayVisibility();
+                if (e.Button == MouseButtons.Left && !_exiting) OpenSettings();
             };
             _tray.MouseClick += delegate(object sender, MouseEventArgs e)
             {
@@ -914,6 +906,7 @@ namespace FrameBar
                 try { if (_timer != null) _timer.Dispose(); } catch { }
                 try { if (_glassTimer != null) { _glassTimer.Dispose(); _glassTimer = null; } } catch { }
                 try { if (_menu != null) _menu.Dispose(); } catch { }
+                try { if (_menuActionFont != null) { _menuActionFont.Dispose(); _menuActionFont = null; } } catch { }
                 try { if (_frameBitmap != null) { _frameBitmap.Dispose(); _frameBitmap = null; } } catch { }
                 _framePixels = null;
                 DisposeGlassSurface();
@@ -1124,7 +1117,7 @@ namespace FrameBar
 
         private void OpenSettings()
         {
-            if (_exiting) return;
+            if (_exiting || _settingsOpen) return;
             StartupRegistration registration = _demo ? null : new StartupRegistration();
             bool startupEnabled = registration != null && registration.IsEnabled(Application.ExecutablePath);
             AppSettings next = null;
@@ -1136,7 +1129,12 @@ namespace FrameBar
             TopMost = false;
             try
             {
-                using (var dialog = new SettingsForm(_settings, _s, startupEnabled, !_demo))
+                // Size and center the sheet on the monitor whose tray the user
+                // just used. A small secondary display must not inherit the
+                // primary monitor's work area and push footer controls off it.
+                Screen targetScreen = Screen.FromPoint(Cursor.Position);
+                using (var dialog = new SettingsForm(_settings, _s, startupEnabled, !_demo,
+                    targetScreen, Rectangle.Empty))
                 {
                     // Do not own the dialog to the topmost overlay: Windows puts
                     // owned windows in the owner's topmost band, which would make
@@ -1260,25 +1258,6 @@ namespace FrameBar
             else HideOverlay();
         }
 
-        private void ToggleStartupFromMenu()
-        {
-            if (_demo) return;
-            var registration = new StartupRegistration();
-            string exe = Application.ExecutablePath;
-            bool enable = !registration.IsEnabled(exe);
-            string error = registration.Set(enable, exe);
-            if (error.Length > 0)
-            {
-                MessageBox.Show(this, "无法更新开机自启动设置：\n\n" + error,
-                    "FrameBar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            UpdateMenuState();
-            ShowBalloon(enable ? "已开启开机自启动" : "已关闭开机自启动",
-                enable ? "登录 Windows 后会静默启动 FrameBar；FPS 仍需管理员权限。" :
-                         "已从当前用户的登录启动项移除。");
-        }
-
         private void Recenter()
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -1313,35 +1292,10 @@ namespace FrameBar
         private void UpdateMenuState()
         {
             if (_menu == null) return;
-            _lockItem.Checked = !_locked;
             _lockItem.Text = _locked ? "解锁并拖动" : "锁定并穿透";
             _lockItem.ShortcutKeyDisplayString = _hotkeyName;
-            _autoMiniItem.Checked = _autoMini;
-            _gameOnlyItem.Checked = _gameOnly;
-            if (_themeItem != null)
-            {
-                for (int i = 0; i < _themeItem.DropDownItems.Count; i++)
-                {
-                    var themeChoice = _themeItem.DropDownItems[i] as ToolStripMenuItem;
-                    if (themeChoice != null)
-                        themeChoice.Checked = string.Equals(Convert.ToString(themeChoice.Tag), _settings.Theme,
-                            StringComparison.OrdinalIgnoreCase);
-                }
-            }
-            _visibilityItem.Text = _hidden ? "显示悬浮窗" : "隐藏悬浮窗";
+            _visibilityItem.Text = _hidden ? "显示悬浮条" : "隐藏悬浮条";
             _visibilityItem.ShortcutKeyDisplayString = _visibilityHotkeyName;
-            if (_demo)
-            {
-                _startupItem.Checked = false;
-                _startupItem.Enabled = false;
-                _startupItem.Text = "开机自启动（演示模式）";
-            }
-            else
-            {
-                _startupItem.Enabled = true;
-                _startupItem.Text = "开机自启动";
-                _startupItem.Checked = new StartupRegistration().IsEnabled(Application.ExecutablePath);
-            }
 
             _captureItem.Text = CaptureStatusText(_demo, _isAdmin, _targetPid,
                 _targetDisplay, _targetName, _captureProblem);
@@ -1500,7 +1454,7 @@ namespace FrameBar
         private void ShowAbout()
         {
             string msg =
-                "FrameBar 1.6.5\n" +
+                "FrameBar 1.6.6\n" +
                 "单文件、不安装、无遥测的性能悬浮条。\n\n" +
                 "FPS、1% Low 与帧耗时来自 Intel PresentMon 2.6.1（MIT License）。\n" +
                 "CPU、GPU、内存来自 Windows 性能计数器。\n\n" +
@@ -1796,7 +1750,8 @@ namespace FrameBar
         /// <summary>
         /// Render the glass at full opacity (GDI+ alpha gradients are most
         /// predictable there), then give the complete bar one uniform glass
-        /// opacity. The soft shadow outside the bar is dimmed along with it.
+        /// opacity. Only the rounded bar carries pixels; the surrounding rim
+        /// stays fully transparent so no ring or shadow appears around it.
         /// </summary>
         private void FadeLayer(Bitmap bmp)
         {
@@ -1865,24 +1820,39 @@ namespace FrameBar
             if (_demo || !_isAdmin || _targetPid == 0 || _capture == null) return;
             try
             {
-                // EnsureExtracted hashes the helper and hardens its directory.
-                // Re-run it for every capture start (not just once per process)
-                // so the documented "verified on every load" behaviour holds
-                // even if the helper file changes while FrameBar is running.
-                _helperPath = HelperLoader.EnsureExtracted();
-                if (!_capture.Start(_helperPath, _targetPid))
+                // OpenVerified hardens the directory, hashes an already-open
+                // read-only handle and lets the capture hold that handle until
+                // the process exits. Re-run it for every capture start so a
+                // changed helper is rejected and cannot be swapped between
+                // verification and launch.
+                System.IO.FileStream helperGuard = null;
+                try
                 {
-                    _captureProblem = _capture.Error;
-                    DiagnosticLog.Error("FPS 采集启动失败（" + TargetLogText() + "）：" + _captureProblem);
-                    if (_retriesLeft > 0) { _retriesLeft--; _retryInTicks = 20; }
+                    string verifiedPath;
+                    helperGuard = HelperLoader.OpenVerified(out verifiedPath);
+                    _helperPath = verifiedPath;
+                    bool started = _capture.Start(_helperPath, _targetPid, helperGuard);
+                    helperGuard = null; // Capture now owns/released the handle.
+                    if (!started)
+                    {
+                        _captureProblem = _capture.Error;
+                        DiagnosticLog.Error("FPS 采集启动失败（" + TargetLogText() + "）：" + _captureProblem);
+                        if (_retriesLeft > 0) { _retriesLeft--; _retryInTicks = 20; }
+                        UpdateMenuState();
+                        return;
+                    }
                 }
-                else
+                finally
                 {
-                    _captureProblem = "";
-                    _retryInTicks = 0;
-                    DiagnosticLog.Info("FPS 采集已启动：" + TargetLogText() +
-                        "，PresentMon=" + _helperPath);
+                    if (helperGuard != null)
+                    {
+                        try { helperGuard.Dispose(); } catch { }
+                    }
                 }
+                _captureProblem = "";
+                _retryInTicks = 0;
+                DiagnosticLog.Info("FPS 采集已启动：" + TargetLogText() +
+                    "，PresentMon=" + _helperPath);
             }
             catch (Exception ex)
             {
@@ -2326,7 +2296,6 @@ namespace FrameBar
                 {
                     SetupQuality(g);
                     g.Clear(Color.Transparent);
-                    DrawShadow(g);
                     GraphicsState state = g.Save();
                     g.TranslateTransform(_m, _m);
                     if (_viewportMini) DrawStaticCompact(g);
@@ -2346,7 +2315,7 @@ namespace FrameBar
         private void EnsureGlassChrome()
         {
             ThemeDefinition theme = Palette;
-            if (_glassChrome != null && _glassShadowCache != null &&
+            if (_glassChrome != null &&
                 _glassChrome.Width == Width && _glassChrome.Height == Height &&
                 _glassChromeMini == _viewportMini && _glassChromeLocked == _locked &&
                 _glassChromeTheme == theme.Id)
@@ -2355,15 +2324,6 @@ namespace FrameBar
             if (Width <= 0 || Height <= 0) return;
             try
             {
-                var shadow = new Bitmap(Width, Height, PixelFormat.Format32bppArgb);
-                using (Graphics g = Graphics.FromImage(shadow))
-                {
-                    SetupQuality(g);
-                    g.Clear(Color.Transparent);
-                    DrawShadow(g);
-                }
-                _glassShadowCache = shadow;
-
                 var chrome = new Bitmap(Width, Height, PixelFormat.Format32bppArgb);
                 using (Graphics g = Graphics.FromImage(chrome))
                 {
@@ -2403,7 +2363,6 @@ namespace FrameBar
             {
                 SetupQuality(g);
                 g.Clear(Color.Transparent);
-                if (_glassShadowCache != null) g.DrawImageUnscaled(_glassShadowCache, 0, 0);
                 if (_glassSurface != null)
                 {
                     float logicalW = _viewportMini ? _compactW : _fullW;
@@ -2423,24 +2382,6 @@ namespace FrameBar
             }
             _staticMini = _viewportMini;
             _staticLocked = _locked;
-        }
-
-        private void DrawShadow(Graphics g)
-        {
-            ThemeDefinition theme = Palette;
-            float baseW = (_viewportMini ? _compactW : _fullW) * _s;
-            float baseH = (_viewportMini ? CompactHeight : FullHeight) * _s;
-            float radius = (_viewportMini ? CompactCornerRadius : theme.FullCornerRadius) * _s;
-            RectangleF bar = new RectangleF(_m, _m, baseW, baseH);
-            for (int i = 10; i >= 1; i--)
-            {
-                float grow = i * 0.92f * _s;
-                RectangleF r = new RectangleF(bar.X - grow, bar.Y - grow + 3.0f * _s,
-                    bar.Width + grow * 2f, bar.Height + grow * 2f);
-                using (GraphicsPath path = RoundRect(r, radius + grow))
-                using (var brush = new SolidBrush(Color.FromArgb(theme.ShadowAlpha, 0, 0, 0)))
-                    g.FillPath(brush, path);
-            }
         }
 
         private void DrawSurface(Graphics g, float W, float H, float radius, bool chromeOnly = false)
@@ -3301,7 +3242,7 @@ namespace FrameBar
                 if (Palette.RequiresBackdrop && !_renderingPreview)
                 {
                     RefreshLiveGlassSurface();
-                    // Reuse the cached shadow/rim/label chrome and only
+                    // Reuse the cached rim/label chrome and only
                     // recompose the opaque glass backdrop plus that chrome.
                     // RebuildStaticLayer's glass branch is in-place.
                     RebuildStaticLayer();

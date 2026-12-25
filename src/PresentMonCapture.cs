@@ -13,6 +13,7 @@ namespace FrameBar
     {
         private readonly object _gate = new object();
         private Process _process;
+        private System.IO.FileStream _helperGuard;
         private int _generation;
         private int _pid;
         private bool _running;
@@ -39,14 +40,27 @@ namespace FrameBar
 
         public bool Start(string helperPath, int pid)
         {
+            return Start(helperPath, pid, null);
+        }
+
+        /// <summary>
+        /// Starts the helper and takes ownership of <paramref name="helperGuard"/>,
+        /// the read-only handle on which the SHA-256 check was performed. The
+        /// handle denies writers/deleters and is held until this capture's
+        /// process exits, closing the verify-then-launch race.
+        /// </summary>
+        public bool Start(string helperPath, int pid, System.IO.FileStream helperGuard)
+        {
             Stop();
             if (string.IsNullOrEmpty(helperPath) || !System.IO.File.Exists(helperPath))
             {
+                DisposeGuard(helperGuard);
                 SetError("找不到 FPS 采集组件。");
                 return false;
             }
             if (pid <= 0)
             {
+                DisposeGuard(helperGuard);
                 SetError("没有可监测的进程。");
                 return false;
             }
@@ -103,15 +117,19 @@ namespace FrameBar
             process.Exited += delegate
             {
                 string log = null;
+                System.IO.FileStream guard = null;
                 lock (_gate)
                 {
                     if (generation != _generation) return;
                     _exited = true;
                     _running = false;
+                    guard = _helperGuard;
+                    _helperGuard = null;
                     if (_error.Length == 0)
                         _error = "FPS 采集进程已退出。";
                     log = "PresentMon 已退出：pid=" + pid + "，" + _error;
                 }
+                DisposeGuard(guard);
                 DiagnosticLog.Warn(log);
             };
 
@@ -124,6 +142,7 @@ namespace FrameBar
                 SetError("无法启动 FPS 采集：" + ex.Message);
                 DiagnosticLog.Error("无法启动 PresentMon：" + ex);
                 try { process.Dispose(); } catch { }
+                DisposeGuard(helperGuard);
                 return false;
             }
 
@@ -134,6 +153,8 @@ namespace FrameBar
                 {
                     _process = process;
                     _running = true;
+                    _helperGuard = helperGuard;
+                    helperGuard = null;
                     attached = true;
                 }
                 else if (generation == _generation && _error.Length == 0)
@@ -143,6 +164,7 @@ namespace FrameBar
             }
             if (!attached)
             {
+                DisposeGuard(helperGuard);
                 try { if (!process.HasExited) process.Kill(); } catch { }
                 try { process.Dispose(); } catch { }
                 return false;
@@ -157,6 +179,7 @@ namespace FrameBar
             }
             catch (Exception ex)
             {
+                System.IO.FileStream guard = null;
                 lock (_gate)
                 {
                     if (generation == _generation)
@@ -164,11 +187,18 @@ namespace FrameBar
                         _running = false;
                         _exited = true;
                         if (_error.Length == 0) _error = "无法启动 FPS 采集：" + ex.Message;
-                        if (_process == process) _process = null;
+                        if (_process == process)
+                        {
+                            _process = null;
+                            guard = _helperGuard;
+                            _helperGuard = null;
+                        }
                     }
                 }
+                DisposeGuard(guard);
                 try { if (!process.HasExited) process.Kill(); } catch { }
                 try { process.Dispose(); } catch { }
+                DisposeGuard(helperGuard);
                 DiagnosticLog.Error("无法读取 PresentMon 输出：" + ex);
                 return false;
             }
@@ -277,6 +307,7 @@ namespace FrameBar
         public void Stop()
         {
             Process p;
+            System.IO.FileStream guard;
             lock (_gate)
             {
                 _generation++;
@@ -286,6 +317,8 @@ namespace FrameBar
                 _exited = false;
                 p = _process;
                 _process = null;
+                guard = _helperGuard;
+                _helperGuard = null;
             }
             if (p != null)
             {
@@ -300,6 +333,13 @@ namespace FrameBar
                 catch { }
                 try { p.Dispose(); } catch { }
             }
+            DisposeGuard(guard);
+        }
+
+        private static void DisposeGuard(System.IO.FileStream guard)
+        {
+            if (guard == null) return;
+            try { guard.Dispose(); } catch { }
         }
 
         public void Dispose()

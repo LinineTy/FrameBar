@@ -80,6 +80,30 @@ static class MiniStateTests
         return condition(monitor.Latest);
     }
 
+    static bool PumpUntil(Func<bool> condition, int timeoutMs)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            Application.DoEvents();
+            if (condition()) return true;
+            Thread.Sleep(8);
+        }
+        Application.DoEvents();
+        return condition();
+    }
+
+    static void PumpFor(int milliseconds)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < milliseconds)
+        {
+            Application.DoEvents();
+            Thread.Sleep(8);
+        }
+        Application.DoEvents();
+    }
+
     static bool CanWriteTestRegistry()
     {
         string probe = "Software\\FrameBar.Tests.Probe." + Guid.NewGuid().ToString("N");
@@ -363,6 +387,7 @@ static class MiniStateTests
     {
         using (var dialog = new SettingsForm(new AppSettings(), 1f, true, true))
         {
+            dialog.UseAnimations = false;
             Check(dialog.FormBorderStyle == FormBorderStyle.None &&
                 dialog.ShowInTaskbar && dialog.MinimizeBox && dialog.MaximizeBox && !dialog.TopMost,
                 "settings is a taskbar window with caption actions, not a fixed tool dialog");
@@ -489,6 +514,30 @@ static class MiniStateTests
 
     static void TestSettingsPersistenceAndForm()
     {
+        var stored = new Dictionary<string, object>();
+        stored["Opacity"] = "not-a-number";
+        stored["CompactHeight"] = (long)int.MaxValue + 10L;
+        stored["ShowFps"] = new byte[] { 1, 2, 3 };
+        stored["ShowRam"] = "true";
+        stored["Use24Hour"] = "false";
+        stored["NetIntervalMs"] = "2700";
+        stored["Theme"] = "aurora";
+        stored["X"] = "bad-position";
+        stored["Y"] = 45;
+        AppSettings memory = AppSettings.LoadFromReader(delegate(string name)
+        {
+            if (name == "ShowFrameTime") throw new InvalidOperationException("simulated bad value");
+            object value;
+            return stored.TryGetValue(name, out value) ? value : null;
+        }, "Software\\FrameBar.Tests.MemoryOnly");
+        Check(memory.Opacity == AppSettings.DefaultOpacity &&
+            memory.CompactHeight == AppSettings.MaxCompactHeight &&
+            memory.ShowFps && !memory.ShowFrameTime,
+            "malformed or throwing registry values fall back one field at a time");
+        Check(memory.ShowRam && !memory.Use24Hour && memory.NetIntervalMs == 2700 &&
+            memory.Theme == "aurora" && !memory.HasPosition,
+            "valid fields after a bad value still load and an incomplete position pair is ignored");
+
         bool registryAvailable = CanWriteTestRegistry();
         string keyName = "Software\\FrameBar.Tests." + Guid.NewGuid().ToString("N");
         if (!registryAvailable)
@@ -550,6 +599,33 @@ static class MiniStateTests
                     "loaded opacity and height are clamped to supported ranges");
                 Check(clamped.NetIntervalMs == AppSettings.MinNetIntervalMs, "loaded network sampling interval is clamped");
                 Check(clamped.Theme == "graphite", "an unknown stored theme falls back safely to graphite");
+
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyName, true))
+                {
+                    key.SetValue("Opacity", "not-a-number", RegistryValueKind.String);
+                    key.SetValue("CompactHeight", (long)int.MaxValue + 10L, RegistryValueKind.QWord);
+                    key.SetValue("ShowFps", new byte[] { 1, 2, 3 }, RegistryValueKind.Binary);
+                    key.SetValue("ShowRam", "true", RegistryValueKind.String);
+                    key.SetValue("Use24Hour", "false", RegistryValueKind.String);
+                    key.SetValue("NetIntervalMs", "2700", RegistryValueKind.String);
+                    key.SetValue("Theme", "aurora", RegistryValueKind.String);
+                    key.SetValue("X", "bad-position", RegistryValueKind.String);
+                    key.SetValue("Y", 45, RegistryValueKind.DWord);
+                }
+                AppSettings tolerant = AppSettings.Load(keyName);
+                Check(tolerant.Opacity == AppSettings.DefaultOpacity &&
+                    tolerant.CompactHeight == AppSettings.MaxCompactHeight &&
+                    tolerant.ShowFps, "malformed registry values fall back or clamp one field at a time");
+                Check(tolerant.ShowRam && !tolerant.Use24Hour && tolerant.NetIntervalMs == 2700 &&
+                    tolerant.Theme == "aurora", "valid later fields still load after an earlier malformed value");
+                Check(!tolerant.HasPosition, "an incomplete/malformed coordinate pair is ignored as a pair");
+                tolerant.X = 120;
+                tolerant.Y = 45;
+                tolerant.Save();
+                AppSettings afterSave = AppSettings.Load(keyName);
+                Check(afterSave.NetIntervalMs == 2700 && afterSave.Theme == "aurora" &&
+                    afterSave.ShowRam && !afterSave.Use24Hour,
+                    "saving recovered settings does not reset unrelated fields to defaults");
             }
             finally
             {
@@ -559,8 +635,8 @@ static class MiniStateTests
 
         using (var dialog = new SettingsForm(new AppSettings(), 1f, true, true))
         {
-            Field<TrackBar>(dialog, "_opacity").Value = 47;
-            Field<NumericUpDown>(dialog, "_height").Value = 28;
+            Field<QuietSlider>(dialog, "_opacity").Value = 47;
+            Field<QuietNumberBox>(dialog, "_height").Value = 28;
             Field<CheckBox>(dialog, "_showNetwork").Checked = false;
             Field<CheckBox>(dialog, "_showRam").Checked = true;
             Field<CheckBox>(dialog, "_showFpsSparkline").Checked = false;
@@ -568,7 +644,7 @@ static class MiniStateTests
             Field<CheckBox>(dialog, "_use24Hour").Checked = false;
             Field<CheckBox>(dialog, "_autoMini").Checked = false;
             Field<CheckBox>(dialog, "_gameOnly").Checked = false;
-            Field<NumericUpDown>(dialog, "_intervalSeconds").Value = 3;
+            Field<QuietNumberBox>(dialog, "_intervalSeconds").Value = 3;
             Field<ComboBox>(dialog, "_theme").SelectedIndex = ThemeCatalog.IndexOf("sakura");
             Field<CheckBox>(dialog, "_startup").Checked = true;
             Call(dialog, "SaveAndClose");
@@ -596,6 +672,323 @@ static class MiniStateTests
                 "pressing OK without editing keeps a stored half-second interval intact (" +
                 dialog.Result.NetIntervalMs + ")");
         }
+    }
+
+    static void TestQuietControls()
+    {
+        using (var host = new Form())
+        {
+            host.FormBorderStyle = FormBorderStyle.None;
+            host.StartPosition = FormStartPosition.Manual;
+            host.Location = new Point(-20000, -20000);
+            host.ShowInTaskbar = false;
+            host.ClientSize = new Size(380, 150);
+            var slider = new QuietSlider();
+            slider.Minimum = 20;
+            slider.Maximum = 100;
+            slider.Value = 50;
+            slider.SmallChange = 1;
+            slider.LargeChange = 5;
+            slider.SetBounds(20, 15, 300, 34);
+            host.Controls.Add(slider);
+            var number = new QuietNumberBox();
+            number.Font = host.Font;
+            number.Minimum = 24;
+            number.Maximum = 44;
+            number.Value = 30;
+            number.ButtonWidth = 28;
+            number.HorizontalPadding = 9;
+            number.SetBounds(20, 70, 80, 30);
+            host.Controls.Add(number);
+            host.Show();
+            Application.DoEvents();
+
+            Check(slider.GetType().BaseType == typeof(Control) &&
+                number.GetType().BaseType == typeof(Control),
+                "settings slider and number box are fully owner-painted controls, not native TrackBar/NumericUpDown");
+            int sliderEvents = 0;
+            slider.ValueChanged += delegate { sliderEvents++; };
+            slider.Value = 50;
+            Check(sliderEvents == 0, "assigning the slider's current value does not raise a spurious change");
+            Call(slider, "OnKeyDown", new KeyEventArgs(Keys.Right));
+            bool keyChanged = slider.Value == 51;
+            Call(slider, "OnKeyDown", new KeyEventArgs(Keys.Home));
+            bool homeChanged = slider.Value == 20;
+            Call(slider, "OnKeyDown", new KeyEventArgs(Keys.End));
+            bool endChanged = slider.Value == 100;
+            Check(keyChanged && homeChanged && endChanged && sliderEvents == 3,
+                "the custom slider keeps arrow, Home and End keyboard control");
+            slider.Value = 50;
+            int clickX = slider.Width / 2;
+            Call(slider, "OnMouseDown", new MouseEventArgs(MouseButtons.Left, 1, clickX, 16, 0));
+            bool clickJumped = slider.Value == 60;
+            int dragX = slider.Inset + (slider.Width - slider.Inset * 2) * 3 / 4;
+            Call(slider, "OnMouseMove", new MouseEventArgs(MouseButtons.Left, 0, dragX, 16, 0));
+            bool dragFollowed = slider.Value == 80;
+            Call(slider, "OnMouseUp", new MouseEventArgs(MouseButtons.Left, 1, dragX, 16, 0));
+            Check(clickJumped && dragFollowed, "clicking and dragging the painted track update the value");
+
+            TextBox editor = Field<TextBox>(number, "_editor");
+            Check(editor != null && editor.BorderStyle == BorderStyle.None,
+                "the custom number box only uses a borderless text editor internally");
+            int numberEvents = 0;
+            number.ValueChanged += delegate { numberEvents++; };
+            Call(editor, "OnKeyDown", new KeyEventArgs(Keys.Up));
+            bool upWorked = number.Value == 31;
+            Call(editor, "OnKeyDown", new KeyEventArgs(Keys.Down));
+            bool downWorked = number.Value == 30;
+            editor.Text = "99";
+            bool clampedHigh = number.Value == 44;
+            editor.Text = "not a number";
+            bool invalidReverted = number.Value == 44;
+            editor.Text = "33";
+            bool typed = number.Value == 33;
+            Check(upWorked && downWorked && clampedHigh && invalidReverted && typed && numberEvents == 4,
+                "the number box supports keyboard stepping, typing, clamping and invalid-text recovery");
+            int buttonX = number.Width - number.ButtonWidth / 2;
+            Call(number, "OnMouseDown", new MouseEventArgs(MouseButtons.Left, 1, buttonX, number.Height / 4, 0));
+            Call(number, "OnMouseUp", new MouseEventArgs(MouseButtons.Left, 1, buttonX, number.Height / 4, 0));
+            bool upButton = number.Value == 34;
+            Call(number, "OnMouseDown", new MouseEventArgs(MouseButtons.Left, 1, buttonX, number.Height * 3 / 4, 0));
+            Call(number, "OnMouseUp", new MouseEventArgs(MouseButtons.Left, 1, buttonX, number.Height * 3 / 4, 0));
+            Check(upButton && number.Value == 33, "the painted up/down buttons step the value");
+            host.Close();
+        }
+
+        using (var dialog = new SettingsForm(new AppSettings(), 1f, true, true))
+        {
+            dialog.UseAnimations = false;
+            bool stockInput = false;
+            Panel[] pages = Field<Panel[]>(dialog, "_pages");
+            var stack = new Stack<Control>();
+            foreach (Panel page in pages) stack.Push(page);
+            while (stack.Count > 0)
+            {
+                Control c = stack.Pop();
+                if (c is NumericUpDown || c is TrackBar) stockInput = true;
+                foreach (Control child in c.Controls) stack.Push(child);
+            }
+            Check(!stockInput, "settings pages contain no stock NumericUpDown or TrackBar controls");
+        }
+    }
+
+    static void TestSettingsAnimations()
+    {
+        using (var dialog = new SettingsForm(new AppSettings(), 1f, true, true))
+        {
+            dialog.StartPosition = FormStartPosition.Manual;
+            dialog.Location = new Point(-20000, -20000);
+            dialog.ShowInTaskbar = false;
+            dialog.UseAnimations = true;
+            dialog.Show();
+            Application.DoEvents();
+            bool startsHidden = dialog.Visible && dialog.Opacity < 0.5 &&
+                Field<bool>(dialog, "_windowAnimationOpening");
+            bool opened = PumpUntil(delegate
+            {
+                return !Field<bool>(dialog, "_windowAnimationOpening") && dialog.Opacity >= 0.999;
+            }, 1200);
+            Check(startsHidden && opened, "opening animates opacity from invisible to fully shown and then settles");
+
+            Call(dialog, "ShowPage", 2, false);
+            Control layer = Field<Control>(dialog, "_pageTransition");
+            Check(Field<int>(dialog, "_activePageIndex") == 2 && layer.Visible,
+                "switching pages displays the cross-fade layer immediately");
+            bool sawPartial = false;
+            Stopwatch pageWatch = Stopwatch.StartNew();
+            while (layer.Visible && pageWatch.ElapsedMilliseconds < 1200)
+            {
+                float progress = Field<float>(layer, "_progress");
+                if (progress > 0.02f && progress < 0.97f) sawPartial = true;
+                Application.DoEvents();
+                Thread.Sleep(5);
+            }
+            Application.DoEvents();
+            Check(sawPartial && !layer.Visible && Field<object>(layer, "_incoming") == null &&
+                Field<object>(layer, "_outgoing") == null,
+                "page transition advances through intermediate frames and releases both snapshots when done");
+
+            QuietButton cancel = Field<QuietButton>(dialog, "_cancelButton");
+            cancel.PerformClick();
+            bool closingAnimated = dialog.Visible && Field<bool>(dialog, "_windowAnimationClosing");
+            bool closed = PumpUntil(delegate { return !dialog.Visible; }, 1200);
+            Check(closingAnimated && closed && Field<bool>(dialog, "_allowClose") &&
+                dialog.DialogResult == DialogResult.Cancel,
+                "canceling animates the window away and still returns DialogResult.Cancel");
+        }
+
+        using (var instant = new SettingsForm(new AppSettings(), 1f, true, true))
+        {
+            instant.StartPosition = FormStartPosition.Manual;
+            instant.Location = new Point(-20000, -20000);
+            instant.ShowInTaskbar = false;
+            instant.UseAnimations = false;
+            instant.Show();
+            Application.DoEvents();
+            bool fullyShown = instant.Opacity >= 0.999 && !Field<bool>(instant, "_windowAnimationOpening");
+            instant.Close();
+            Application.DoEvents();
+            Check(fullyShown && !instant.Visible && Field<bool>(instant, "_allowClose"),
+                "turning animations off keeps the window immediate and fully opaque");
+        }
+
+        using (var modal = new SettingsForm(new AppSettings(), 1f, true, true))
+        {
+            modal.StartPosition = FormStartPosition.Manual;
+            modal.Location = new Point(-20000, -20000);
+            modal.ShowInTaskbar = false;
+            modal.UseAnimations = true;
+            System.Windows.Forms.Timer cancelTimer = new System.Windows.Forms.Timer();
+            cancelTimer.Interval = 320;
+            cancelTimer.Tick += delegate
+            {
+                cancelTimer.Stop();
+                try { Field<QuietButton>(modal, "_cancelButton").PerformClick(); } catch { }
+            };
+            cancelTimer.Start();
+            DialogResult result = modal.ShowDialog();
+            cancelTimer.Dispose();
+            Check(result == DialogResult.Cancel && !modal.Visible && Field<bool>(modal, "_allowClose"),
+                "the modal settings dialog still returns Cancel after its close animation");
+        }
+    }
+
+    static void TestHighDpiLayout()
+    {
+        Rectangle[] workAreas =
+        {
+            new Rectangle(-20000, -20000, 1366, 728),
+            new Rectangle(-20000, -20000, 1024, 700),
+            new Rectangle(-20000, -20000, 1280, 720)
+        };
+        float[] requestedScales = { 2.0f, 2.0f, 1.75f };
+        for (int pass = 0; pass < workAreas.Length; pass++)
+        {
+            Rectangle work = workAreas[pass];
+            using (var dialog = new SettingsForm(new AppSettings(), requestedScales[pass], true, true,
+                null, work))
+            {
+                dialog.UseAnimations = false;
+                dialog.Show();
+                Application.DoEvents();
+                float effective = Field<float>(dialog, "_scale");
+                bool boundsInside = dialog.Left >= work.Left && dialog.Top >= work.Top &&
+                    dialog.Right <= work.Right && dialog.Bottom <= work.Bottom;
+                bool minimumInside = dialog.MinimumSize.Width <= work.Width &&
+                    dialog.MinimumSize.Height <= work.Height;
+                bool controlsInside = true;
+                string overflow = "";
+                Panel[] pages = Field<Panel[]>(dialog, "_pages");
+                for (int i = 0; i < pages.Length; i++)
+                {
+                    Call(dialog, "ShowPage", i, false);
+                    Application.DoEvents();
+                    foreach (Control child in pages[i].Controls)
+                    {
+                        if (child.Left < 0 || child.Top < 0 ||
+                            child.Right > pages[i].ClientSize.Width + 1 ||
+                            child.Bottom > pages[i].ClientSize.Height + 1)
+                        {
+                            controlsInside = false;
+                            overflow = "page " + i + " " + child.GetType().Name + " " + child.Bounds +
+                                " in " + pages[i].ClientSize;
+                        }
+                    }
+                }
+                QuietButton ok = Field<QuietButton>(dialog, "_okButton");
+                QuietButton cancel = Field<QuietButton>(dialog, "_cancelButton");
+                bool actionsInside = ok.Left >= 0 && ok.Top >= 0 && ok.Right <= dialog.ClientSize.Width &&
+                    ok.Bottom <= dialog.ClientSize.Height && cancel.Right <= dialog.ClientSize.Width &&
+                    cancel.Bottom <= dialog.ClientSize.Height;
+                Check(boundsInside && minimumInside && controlsInside && actionsInside,
+                    "high-DPI small screen " + work.Width + "x" + work.Height + " at " +
+                    requestedScales[pass].ToString("0.00") + "x fits its work area with effective scale " +
+                    effective.ToString("0.000") + " (" + overflow + ")");
+                dialog.Close();
+            }
+        }
+    }
+
+    static void TestTrayMenuArrangement()
+    {
+        using (var form = new OverlayForm(new Options { Demo = true }, false))
+        {
+            ContextMenuStrip menu = Field<ContextMenuStrip>(form, "_menu");
+            ToolStripMenuItem settings = Field<ToolStripMenuItem>(form, "_settingsItem");
+            var top = new List<string>();
+            foreach (ToolStripItem item in menu.Items)
+                if (item is ToolStripMenuItem) top.Add(item.Text);
+            Check(menu.Items.Count > 0 && ReferenceEquals(menu.Items[0], settings) &&
+                settings.Text == "打开设置…" && settings.Font.Bold && !menu.ShowCheckMargin,
+                "the tray menu opens with one bold, unambiguous Settings action and no check gutter");
+            Check(string.Join("|", top.ToArray()) ==
+                "打开设置…|隐藏悬浮条|解锁并拖动|重新居中|帮助与诊断|退出 FrameBar",
+                "first-level tray actions are limited to settings, overlay use, recovery and exit (" +
+                string.Join(" / ", top.ToArray()) + ")");
+            ToolStripMenuItem help = Field<ToolStripMenuItem>(form, "_helpItem");
+            var secondary = new List<string>();
+            foreach (ToolStripItem item in help.DropDownItems)
+                if (item is ToolStripMenuItem) secondary.Add(item.Text);
+            string joined = string.Join("|", secondary.ToArray());
+            Check(help != null && joined.Contains("FPS 采集") && joined.Contains("打开诊断日志") &&
+                joined.Contains("复制诊断信息") && joined.Contains("关于 FrameBar") && joined.Contains("第三方许可"),
+                "FPS status, diagnostics, about and license are grouped under Help and diagnostics");
+            Check(typeof(OverlayForm).GetField("_themeItem", flags) == null &&
+                typeof(OverlayForm).GetField("_autoMiniItem", flags) == null &&
+                typeof(OverlayForm).GetField("_gameOnlyItem", flags) == null &&
+                typeof(OverlayForm).GetField("_startupItem", flags) == null &&
+                !joined.Contains("开机自启动") && menu.Items.Count <= 9,
+                "theme, auto-mini, game-only and startup settings are no longer duplicated in the tray menu");
+        }
+    }
+
+    static void TestHelperHardening()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), "framebar-not-here-" + Guid.NewGuid().ToString("N"));
+        bool failedClosed = false;
+        try { HelperLoader.HardenDirectory(missing); }
+        catch (InvalidOperationException) { failedClosed = true; }
+        Check(failedClosed, "helper directory hardening failure is reported instead of silently letting capture continue");
+
+        string helperPath = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+            "..", "vendor", "PresentMon-2.6.1-x64.exe"));
+        MethodInfo opener = typeof(HelperLoader).GetMethod("TryOpenVerified",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        FileStream guard = null;
+        bool verified = false;
+        bool writerBlocked = false;
+        bool released = false;
+        try
+        {
+            guard = (FileStream)opener.Invoke(null, new object[] { helperPath });
+            verified = guard != null && guard.CanRead;
+            if (verified)
+            {
+                try
+                {
+                    using (var writer = new FileStream(helperPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                    { }
+                }
+                catch (IOException) { writerBlocked = true; }
+            }
+            if (guard != null) { guard.Dispose(); guard = null; }
+            if (verified)
+            {
+                try
+                {
+                    using (var writer = new FileStream(helperPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                    { }
+                    released = true;
+                }
+                catch { }
+            }
+        }
+        finally
+        {
+            if (guard != null) try { guard.Dispose(); } catch { }
+        }
+        Check(verified && writerBlocked && released,
+            "the verified helper handle denies writers while held and releases only after capture lets go");
     }
 
     static double ChannelLuminance(int channel)
@@ -648,7 +1041,7 @@ static class MiniStateTests
             metadataComplete &= !string.IsNullOrEmpty(theme.Id) && !string.IsNullOrEmpty(theme.Name) &&
                 !string.IsNullOrEmpty(theme.Blurb);
             signaturesUnique &= theme.CompactCornerFactor >= 0.08f && theme.CompactCornerFactor <= 0.50f &&
-                theme.FullCornerRadius >= 8f && theme.GlowAlpha > 0 && theme.ShadowAlpha > 0 &&
+                theme.FullCornerRadius >= 8f && theme.GlowAlpha > 0 && theme.BorderAlpha > 0 &&
                 theme.BackgroundTop.A == 255 && theme.BackgroundBottom.A == 255;
             surfaceSignatures.Add(theme.BackgroundTop.ToArgb() ^ theme.BackgroundBottom.ToArgb());
 
@@ -677,6 +1070,7 @@ static class MiniStateTests
         var surfaceSamples = new Dictionary<string, string>();
         try
         {
+            bool noOuterHalo = true;
             foreach (ThemeDefinition theme in themes)
             {
                 using (var form = new OverlayForm(new Options { Demo = true, Theme = theme.Id }, false))
@@ -693,6 +1087,8 @@ static class MiniStateTests
                     {
                         float scale = Field<float>(form, "_s");
                         float compactWidth = Field<float>(form, "_compactW");
+                        Color outside = bitmap.GetPixel(Math.Max(0, (int)Math.Round(5f * scale)), bitmap.Height / 2);
+                        if (outside.A != 0) noOuterHalo = false;
                         int px = (int)Math.Round((16f + compactWidth - 5f) * scale);
                         int py = (int)Math.Round((16f + 15f) * scale);
                         Color pixel = bitmap.GetPixel(Math.Min(bitmap.Width - 1, px), Math.Min(bitmap.Height - 1, py));
@@ -705,6 +1101,7 @@ static class MiniStateTests
                     }
                 }
             }
+            Check(noOuterHalo, "the transparent rim around every theme stays empty instead of painting an outer shadow ring");
             Check(new HashSet<string>(surfaceSamples.Values).Count == themes.Length,
                 "all nine rendered outputs are visibly different at the pixel level");
         }
@@ -713,31 +1110,6 @@ static class MiniStateTests
             try { Directory.Delete(folder, true); } catch { }
         }
 
-        using (var form = new OverlayForm(new Options { Demo = true }, false))
-        {
-            AppSettings settings = Field<AppSettings>(form, "_settings");
-            ToolStripMenuItem themeMenu = Field<ToolStripMenuItem>(form, "_themeItem");
-            Check(themeMenu != null && themeMenu.DropDownItems.Count == themes.Length,
-                "tray menu exposes one theme choice for every catalog entry");
-            bool tagsMatch = true;
-            ToolStripMenuItem auroraItem = null;
-            ToolStripMenuItem graphiteItem = null;
-            for (int i = 0; i < themeMenu.DropDownItems.Count; i++)
-            {
-                var item = themeMenu.DropDownItems[i] as ToolStripMenuItem;
-                if (item == null || !ThemeCatalog.IsKnown(Convert.ToString(item.Tag))) tagsMatch = false;
-                if (item != null && Convert.ToString(item.Tag) == "aurora") auroraItem = item;
-                if (item != null && Convert.ToString(item.Tag) == "graphite") graphiteItem = item;
-            }
-            Check(tagsMatch && auroraItem != null && graphiteItem != null,
-                "tray theme entries carry their stable catalog ids");
-            Check(graphiteItem.Checked && !auroraItem.Checked, "tray theme menu marks the current palette");
-            auroraItem.PerformClick();
-            Check(settings.Theme == "aurora" && auroraItem.Checked && !graphiteItem.Checked,
-                "clicking a tray theme switches immediately and moves the check mark");
-            Call(form, "SetTheme", "not-a-theme");
-            Check(settings.Theme == "aurora", "an unknown in-memory theme request cannot corrupt the current selection");
-        }
         TestGlassOptics();
     }
 
@@ -985,11 +1357,11 @@ static class MiniStateTests
                                     // Reaching a second tick proves hiding did not
                                     // end the UI message loop or the process.
                                     aliveWhileHidden = !form.Visible && !Field<bool>(form, "_exiting");
-                                    trayShowsRestore = Field<ToolStripMenuItem>(form, "_visibilityItem").Text == "显示悬浮窗";
+                                    trayShowsRestore = Field<ToolStripMenuItem>(form, "_visibilityItem").Text == "显示悬浮条";
                                     // Use the real tray-menu item to restore visibility.
                                     Field<ToolStripMenuItem>(form, "_visibilityItem").PerformClick();
                                     visibleAfterMenu = form.Visible && !Field<bool>(form, "_hidden");
-                                    trayShowsHide = Field<ToolStripMenuItem>(form, "_visibilityItem").Text == "隐藏悬浮窗";
+                                    trayShowsHide = Field<ToolStripMenuItem>(form, "_visibilityItem").Text == "隐藏悬浮条";
                                     // Trigger the actual right-click tray Quit item.
                                     Field<ToolStripMenuItem>(form, "_exitItem").PerformClick();
                                     return;
@@ -1165,6 +1537,11 @@ static class MiniStateTests
         if (only.Length == 0 || only == "themes") TestThemes();
         if (only.Length == 0 || only == "window") TestSettingsWindowChrome();
         if (only.Length == 0 || only == "registry") TestSettingsPersistenceAndForm();
+        if (only.Length == 0 || only == "controls") TestQuietControls();
+        if (only.Length == 0 || only == "motion") TestSettingsAnimations();
+        if (only.Length == 0 || only == "dpi") TestHighDpiLayout();
+        if (only.Length == 0 || only == "tray") TestTrayMenuArrangement();
+        if (only.Length == 0 || only == "helper") TestHelperHardening();
         if (only.Length == 0 || only == "startup") TestStartupRegistration();
         if (only.Length == 0 || only == "network") TestNetworkMonitor();
         if (only.Length == 0 || only == "gpu") TestGpuAggregation();
